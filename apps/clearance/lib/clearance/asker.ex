@@ -13,9 +13,11 @@ defmodule Clearance.Asker do
     * `{:allow, %PurpleChonkyWhale.Security.Grant{}}` — a pre-built grant,
       honoured only if it covers the call
 
-  Returning anything else, raising, or exiting counts as `:deny`. The asker
-  runs in its own monitored process, so a crashed prompt cannot take the
-  policy server down with it.
+  Returning anything else, raising, or exiting counts as `:deny`; a lease TTL
+  must be a positive integer. The asker runs in its own monitored process, so
+  a crashed prompt cannot take the policy server down with it. A finite
+  `Clearance.Policy.check/3` timeout kills this process and invalidates any
+  answer it tries to send afterwards.
   """
 
   alias PurpleChonkyWhale.Security.Grant

@@ -21,7 +21,33 @@ defmodule PurpleChonkyWhale.AgentRun do
   and `run_id/1`; `steer/2` answers `{:error, %{type: :not_running}}` rather
   than raising into the caller. A caller that waits **after** the outcome has
   been evicted from the cache gets an `ArgumentError` naming the run — never a
-  stale answer.
+  stale answer. While active, `Outcomes` also indexes ids to pids, including
+  runs owned by a custom `AgentRunSupervisor`; that index does not merge custom
+  runs into the default registry or weaken per-composition session exclusion.
+
+  ## Process ownership
+
+  The run owns its driver worker and every stream/tool runner that the worker
+  reports. All are linked to the run for ownership, while the worker is also
+  monitored for outcome classification. The run traps exits so a tool or stream
+  crash remains an `AgentLoop` result instead of killing the run; EXIT messages
+  from owned processes are deliberately ignored in favour of those monitors.
+  Synchronous runner registration closes the spawn/kill window: if the run has
+  already died, registration itself terminates the otherwise-unowned child.
+
+  Normal completion still comes only from `worker_done`, never from a linked
+  worker's benign EXIT or normal DOWN. External normal/shutdown stops synchronously
+  reap the worker and active children in `terminate/2`. A brutal kill cannot run
+  Elixir cleanup, so ownership links are what stop the whole tree in that case.
+
+  ## Session loss
+
+  The session is monitored but not owned by the run. Its DOWN always settles an
+  unfinished run as `failed` with `{:error, :session_closed}`, replies to await
+  and cancel waiters, and writes `Outcomes`, regardless of concurrent worker
+  EXIT/DOWN/result messages. Since the log is then unavailable, no terminal run
+  event is emitted as though it had been persisted. A terminal event is emitted
+  on the composition bus only after its session append actually succeeds.
 
   ## Cancellation
 
@@ -171,6 +197,10 @@ defmodule PurpleChonkyWhale.AgentRun do
 
   @impl true
   def init(opts) do
+    # Links provide ownership even when terminate/2 cannot run (:kill). Trapping
+    # exits keeps a monitored worker/tool crash a result instead of killing us.
+    Process.flag(:trap_exit, true)
+
     session = Keyword.fetch!(opts, :session)
     client = Keyword.get(opts, :client) || Keyword.fetch!(opts, :llm)
     tools = Keyword.fetch!(opts, :tools)
@@ -181,6 +211,7 @@ defmodule PurpleChonkyWhale.AgentRun do
 
     with {:ok, _} <- Registry.register(registry, {:run, run_id}, session_id),
          {:ok, _} <- Registry.register(registry, {:session, session_id}, run_id) do
+      Outcomes.track_active(run_id)
       session_ref = Process.monitor(session)
       cancel_table = :ets.new(:pcw_run_cancel, [:set, :public])
 
@@ -225,6 +256,7 @@ defmodule PurpleChonkyWhale.AgentRun do
          cancel_table: cancel_table,
          worker_pid: worker_pid,
          worker_ref: worker_ref,
+         resource_pids: MapSet.new(),
          active_stream: nil,
          status: :running,
          settled?: false,
@@ -294,63 +326,115 @@ defmodule PurpleChonkyWhale.AgentRun do
   end
 
   @impl true
-  def handle_cast({:active_stream, stream_info}, state) do
-    # If cancellation was requested just before the stream registered,
-    # cancel it immediately.
-    if state.status == :cancelling and stream_info != nil do
-      cancel_stream_info(stream_info)
-    end
+  def handle_call({:active_stream, stream_info}, _from, state) do
+    state = own_stream(state, stream_info)
 
-    {:noreply, %{state | active_stream: stream_info}}
+    # If cancellation was requested just before the stream registered,
+    # cancel it immediately. The synchronous registration also means a brutal
+    # run kill cannot slip through the old spawn/cast ownership gap.
+    if state.status == :cancelling, do: cancel_stream_info(stream_info)
+
+    {:reply, :ok, %{state | active_stream: stream_info}}
   end
 
-  def handle_cast({:tool_started, call_id, pid}, state) do
+  def handle_call({:tool_started, call_id, pid}, _from, state) do
     :ets.insert(state.cancel_table, {{:started_call, call_id}, true})
     :ets.insert(state.cancel_table, {{:active_tool, call_id}, pid})
+    state = own_resource(state, pid)
 
     if state.status == :cancelling and is_pid(pid) and Process.alive?(pid) do
       Process.exit(pid, :shutdown)
     end
 
-    {:noreply, state}
+    {:reply, :ok, state}
+  end
+
+  @impl true
+  def handle_cast({:active_stream, nil}, state) do
+    {:noreply, %{state | active_stream: nil}}
   end
 
   @impl true
   def handle_info({:worker_done, pid, result}, %{worker_pid: pid} = state) do
-    if is_reference(state.worker_ref), do: Process.demonitor(state.worker_ref, [:flush])
-    state = settle_from_worker_result(state, result)
+    state = complete_worker_result(state, result)
     # The run is a process only while it works; the outcome is cached (see
     # settle_once/4) and the log keeps the durable record.
     {:stop, :normal, state}
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, reason}, %{worker_ref: ref} = state) do
-    state =
-      case cancel_reason(state.cancel_table) do
-        {:cancel, cancel_reason} ->
-          settle_once(state, :cancelled, {:error, {:cancelled, cancel_reason}}, cancel_reason)
+  def handle_info({:DOWN, ref, :process, pid, reason}, %{worker_ref: ref} = state) do
+    # The link's EXIT and this DOWN are not outcomes. A normal worker always
+    # sends its result first; selective receive also covers DOWN/result reordering
+    # without turning successful completion into {:worker_crashed, :normal}.
+    Process.unlink(pid)
+    state = %{state | worker_ref: nil}
 
-        false ->
-          settle_once(state, :failed, {:error, {:worker_crashed, reason}}, reason)
+    case take_worker_result(pid) do
+      {:ok, result} ->
+        {:stop, :normal, complete_worker_result(state, result)}
+
+      :error when reason == :normal ->
+        {:noreply, state}
+
+      :error ->
+        state = %{state | worker_pid: nil}
+
+        state =
+          cond do
+            session_down?(state) ->
+              settle_session_closed(state)
+
+            match?({:cancel, _}, cancel_reason(state.cancel_table)) ->
+              {:cancel, cancel_reason} = cancel_reason(state.cancel_table)
+              settle_once(state, :cancelled, {:error, {:cancelled, cancel_reason}}, cancel_reason)
+
+            true ->
+              settle_once(state, :failed, {:error, {:worker_crashed, reason}}, reason)
+          end
+
+        {:stop, :normal, state}
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{session_ref: ref} = state) do
+    state =
+      if state.settled? do
+        state
+      else
+        :ets.insert(state.cancel_table, {:cancel, :session_closed})
+        cancel_active_resources(state)
+        state = stop_worker(state)
+        settle_session_closed(state)
       end
 
     {:stop, :normal, state}
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{session_ref: ref} = state) do
-    if not state.settled? do
-      :ets.insert(state.cancel_table, {:cancel, :session_closed})
-      cancel_active_resources(state)
-      if is_pid(state.worker_pid), do: Process.exit(state.worker_pid, :shutdown)
-    end
+  # Worker and runner exits are expected companions of their monitors. Other
+  # EXITs include Process.exit/2 sent directly to this (trapping) run and the
+  # supervisor parent, so preserve ordinary stop/shutdown semantics for them.
+  def handle_info({:EXIT, pid, _reason}, %{worker_pid: pid} = state), do: {:noreply, state}
 
-    {:stop, :normal, state}
+  def handle_info({:EXIT, pid, reason}, state) do
+    if MapSet.member?(state.resource_pids, pid) do
+      {:noreply, state}
+    else
+      {:stop, reason, state}
+    end
   end
 
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl true
-  def terminate(_reason, state) do
+  def terminate(reason, state) do
+    cancel_active_resources(state)
+    state = stop_worker(state)
+
+    if not state.settled? do
+      detail = {:run_stopped, reason}
+      settle_once(state, :failed, {:error, detail}, detail)
+    end
+
     try do
       :ets.delete(state.cancel_table)
     catch
@@ -366,28 +450,116 @@ defmodule PurpleChonkyWhale.AgentRun do
     max_steps = Keyword.get(opts, :max_steps, 100)
     tool_concurrency = Keyword.get(opts, :tool_concurrency, System.schedulers_online())
 
-    spawn_monitor(fn ->
-      loop_opts = [
-        run_id: run_id,
-        session_id: session_id,
-        max_steps: max_steps,
-        tool_concurrency: tool_concurrency,
-        on_stream: fn stream_info ->
-          GenServer.cast(run_pid, {:active_stream, stream_info})
-        end,
-        on_tool_start: fn call_id, task_pid ->
-          :ets.insert(cancel_table, {{:started_call, call_id}, true})
-          :ets.insert(cancel_table, {{:active_tool, call_id}, task_pid})
-          GenServer.cast(run_pid, {:tool_started, call_id, task_pid})
-        end,
-        should_cancel?: fn ->
-          cancel_reason(cancel_table)
-        end
-      ]
+    :erlang.spawn_opt(
+      fn ->
+        loop_opts = [
+          run_id: run_id,
+          session_id: session_id,
+          max_steps: max_steps,
+          tool_concurrency: tool_concurrency,
+          owner_pid: run_pid,
+          on_stream: fn
+            nil ->
+              GenServer.cast(run_pid, {:active_stream, nil})
 
-      result = AgentLoop.run(client, session, tools, loop_opts)
-      send(run_pid, {:worker_done, self(), result})
-    end)
+            stream_info ->
+              register_stream(run_pid, stream_info)
+          end,
+          on_tool_start: fn call_id, task_pid ->
+            register_tool(run_pid, call_id, task_pid)
+          end,
+          should_cancel?: fn ->
+            cancel_reason(cancel_table)
+          end
+        ]
+
+        result = AgentLoop.run(client, session, tools, loop_opts)
+        send(run_pid, {:worker_done, self(), result})
+      end,
+      [:link, :monitor]
+    )
+  end
+
+  defp register_stream(run_pid, stream_info) do
+    GenServer.call(run_pid, {:active_stream, stream_info}, :infinity)
+  catch
+    :exit, _ ->
+      # The run died before it could own this child. Do not leave the stream
+      # consumer alive merely because its registration call could not arrive.
+      cancel_stream_info(stream_info)
+      :ok
+  end
+
+  defp register_tool(run_pid, call_id, task_pid) do
+    GenServer.call(run_pid, {:tool_started, call_id, task_pid}, :infinity)
+  catch
+    :exit, _ ->
+      if is_pid(task_pid), do: Process.exit(task_pid, :kill)
+      :ok
+  end
+
+  defp own_stream(state, {_response, pid}), do: own_resource(state, pid)
+
+  defp own_resource(state, pid) when is_pid(pid) and pid != self() do
+    if MapSet.member?(state.resource_pids, pid) do
+      state
+    else
+      Process.link(pid)
+      state = %{state | resource_pids: MapSet.put(state.resource_pids, pid)}
+      send(pid, {:agent_run_runner_start, self()})
+      state
+    end
+  end
+
+  defp own_resource(state, _pid), do: state
+
+  defp complete_worker_result(state, result) do
+    state = stop_worker(state)
+
+    if session_down?(state),
+      do: settle_session_closed(state),
+      else: settle_from_worker_result(state, result)
+  end
+
+  defp take_worker_result(pid) do
+    receive do
+      {:worker_done, ^pid, result} -> {:ok, result}
+    after
+      0 -> :error
+    end
+  end
+
+  defp stop_worker(%{worker_pid: nil} = state), do: state
+
+  defp stop_worker(%{worker_ref: nil} = state) do
+    Process.unlink(state.worker_pid)
+    %{state | worker_pid: nil}
+  end
+
+  defp stop_worker(state) do
+    pid = state.worker_pid
+    ref = state.worker_ref
+    Process.unlink(pid)
+    Process.exit(pid, :shutdown)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+    after
+      500 ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+        end
+    end
+
+    %{state | worker_pid: nil, worker_ref: nil}
+  end
+
+  defp session_down?(state), do: not Process.alive?(state.session)
+
+  defp settle_session_closed(state) do
+    settle_once(state, :failed, {:error, :session_closed}, :session_closed)
   end
 
   defp cancel_reason(cancel_table) do
@@ -413,6 +585,13 @@ defmodule PurpleChonkyWhale.AgentRun do
       if is_pid(pid) and Process.alive?(pid) do
         Process.exit(pid, :shutdown)
       end
+    end)
+
+    # Includes every stream ever registered, not only the latest active one.
+    # Dead links disappear on the BEAM side; the set merely lets terminate/2
+    # reap any child that is still alive without waiting on message ordering.
+    Enum.each(state.resource_pids, fn pid ->
+      if Process.alive?(pid), do: Process.exit(pid, :shutdown)
     end)
   end
 
@@ -474,27 +653,10 @@ defmodule PurpleChonkyWhale.AgentRun do
         _ -> "tool call interrupted before completion"
       end
 
-    try do
-      Session.seal_unsettled(state.session,
-        run_id: state.run_id,
-        started_call_ids: started_ids,
-        reason: seal_reason
-      )
-
-      {event_type, event_data} = terminal_event(state.run_id, state.session_id, status, detail)
-      Session.append(state.session, event_type, event_data)
-
-      emit_run_event(state.scope, event_type, %{
-        run_id: state.run_id,
-        session_id: state.session_id,
-        status: status,
-        outcome: outcome
-      })
-    catch
-      :exit, _ -> :ok
-    end
+    persist_terminal_event(state, status, outcome, detail, started_ids, seal_reason)
 
     Registry.unregister(state.registry, {:session, state.session_id})
+    Registry.unregister(state.registry, {:run, state.run_id})
 
     # Before the process stops: a caller holding this pid (or the run id) must
     # still be able to collect the outcome. See PurpleChonkyWhale.AgentRun.Outcomes.
@@ -515,9 +677,40 @@ defmodule PurpleChonkyWhale.AgentRun do
         outcome: outcome,
         active_stream: nil,
         worker_pid: nil,
+        worker_ref: nil,
         await_waiters: [],
         cancel_waiters: []
     }
+  end
+
+  defp persist_terminal_event(state, status, outcome, detail, started_ids, seal_reason) do
+    {event_type, event_data} = terminal_event(state.run_id, state.session_id, status, detail)
+
+    try do
+      Session.seal_unsettled(state.session,
+        run_id: state.run_id,
+        started_call_ids: started_ids,
+        reason: seal_reason
+      )
+
+      case Session.append(state.session, event_type, event_data) do
+        {:ok, _event} ->
+          # A bus event is a notification of a durable fact, not a substitute
+          # for one. In particular, session DOWN must not look like a persisted
+          # run/failed merely because settlement itself succeeded in memory.
+          emit_run_event(state.scope, event_type, %{
+            run_id: state.run_id,
+            session_id: state.session_id,
+            status: status,
+            outcome: outcome
+          })
+
+        {:error, _reason} ->
+          :error
+      end
+    catch
+      :exit, _ -> :error
+    end
   end
 
   defp terminal_event(run_id, session_id, :completed, text) do
@@ -580,9 +773,23 @@ defmodule PurpleChonkyWhale.AgentRun do
   defp resolve(pid) when is_pid(pid), do: {:pid, pid}
 
   defp resolve(run_id) when is_binary(run_id) do
-    case AgentRunSupervisor.lookup(run_id) do
-      {:ok, pid} -> {:pid, pid}
-      :error -> :gone
+    case Outcomes.lookup_active(run_id) do
+      {:ok, pid} ->
+        {:pid, pid}
+
+      {:error, {:ambiguous, pids}} ->
+        raise ArgumentError,
+              "run id #{inspect(run_id)} is active in multiple compositions " <>
+                "(#{inspect(pids)}); use its pid handle instead"
+
+      :error ->
+        # Keep the registry fallback for the unusual case where Outcomes itself
+        # is unavailable. Custom-composition handles use the index above; they
+        # are never copied into this default registry.
+        case AgentRunSupervisor.lookup(run_id) do
+          {:ok, pid} -> {:pid, pid}
+          :error -> :gone
+        end
     end
   end
 

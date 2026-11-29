@@ -10,7 +10,11 @@ defmodule Noctilucent.Policy do
       (`Clearance.Lint`), wired in as `Clearance`'s `:lint` for
       the `execute` tool
     * `runtime: "elixir"` always asks, because that runtime evaluates inside
-      this BEAM with no isolation
+      this BEAM with no isolation. A caller-provided `:force_ask?` is combined
+      with this rule by logical OR; it can add required prompts but can never
+      override the in-process Elixir safeguard
+    * `:approval_caps` passes through to `Clearance`, allowing a composition
+      to extend or replace the capabilities that always require approval
     * the default protected directories derived from the persona's `home`
     * the `:ask` option name the CLI and presets already use (mapped onto
       `Clearance`'s `:asker`)
@@ -91,12 +95,25 @@ defmodule Noctilucent.Policy do
         derive_protected_dirs(Keyword.get(config, :home), Keyword.get(config, :protected_dirs)),
       lint: &Lint.inspect/2,
       lint_tools: ["execute"],
-      force_ask?: &force_ask?/3
+      force_ask?: combined_force_ask(Keyword.get(config, :force_ask?)),
+      approval_caps: Keyword.get(config, :approval_caps, [:unknown, :mcp])
     ]
   end
 
-  defp force_ask?("execute", args, _caps), do: Map.get(args, "runtime") == "elixir"
-  defp force_ask?(_name, _args, _caps), do: false
+  defp combined_force_ask(custom) do
+    fn name, args, caps ->
+      builtin_force_ask?(name, args) or custom_force_ask?(custom, name, args, caps)
+    end
+  end
+
+  defp builtin_force_ask?("execute", args), do: Map.get(args, "runtime") == "elixir"
+  defp builtin_force_ask?(_name, _args), do: false
+
+  defp custom_force_ask?(custom, name, args, caps) when is_function(custom, 3) do
+    custom.(name, args, caps) not in [nil, false]
+  end
+
+  defp custom_force_ask?(_custom, _name, _args, _caps), do: false
 
   defp derive_protected_dirs(home, nil) do
     user_dsh =

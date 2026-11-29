@@ -2,6 +2,7 @@ defmodule PurpleChonkyWhale.AgentRunTest do
   use ExUnit.Case, async: false
 
   alias PurpleChonkyWhale.{AgentRun, AgentRunSupervisor, Session, Sessions, Tools}
+  alias PurpleChonkyWhale.AgentRun.Outcomes
   alias PurpleChonkyWhale.LLM.Client
   alias PurpleChonkyWhale.Tools.{Executor, Read, Write}
   alias Dexterous.Context
@@ -88,8 +89,18 @@ defmodule PurpleChonkyWhale.AgentRunTest do
           [] -> {{:text, "default done"}, []}
         end)
 
-      {:ok, build_stream(step, model, context, opts)}
+      {:ok, build_stream(resolve_step(step), model, context, opts)}
     end
+
+    defp resolve_step({:blocking_start, test_pid}) do
+      send(test_pid, {:stream_start_in_flight, self()})
+
+      receive do
+        :release -> {:text, "released after start"}
+      end
+    end
+
+    defp resolve_step(step), do: step
 
     defp resolve_script_key(opts, _context) do
       opts[:script_key] || :default
@@ -303,6 +314,178 @@ defmodule PurpleChonkyWhale.AgentRunTest do
     assert_raise ArgumentError, fn -> AgentRun.await("run_never_started") end
   end
 
+  test "an active custom-supervisor run accepts every run-id API without entering the default registry",
+       %{
+         scope: scope,
+         sessions: sessions,
+         tools: tools,
+         runs: runs
+       } do
+    {:ok, session} = Sessions.open(sessions, "custom-active")
+    test_pid = self()
+    {:ok, script} = Agent.start_link(fn -> [{:blocking_start, test_pid}] end)
+    outcome_count = Outcomes.size()
+
+    {:ok, run, run_id} =
+      AgentRun.start(
+        supervisor: runs,
+        session: session,
+        client: make_client(scope, fn _ -> script end),
+        tools: tools,
+        run_id: "run_custom_active",
+        prompt: "custom registry"
+      )
+
+    assert_receive {:stream_start_in_flight, worker}, 2_000
+    assert AgentRunSupervisor.lookup(runs, run_id) == {:ok, run}
+
+    # The public id API uses the active handle index, not a second registration
+    # in the application-wide registry.
+    assert :error = AgentRunSupervisor.lookup(run_id)
+    assert :error = AgentRunSupervisor.active_for_session("custom-active")
+    assert Outcomes.size() == outcome_count
+    assert %{status: :running, run_id: ^run_id} = AgentRun.status(run_id)
+    assert {:ok, _event} = AgentRun.steer(run_id, "steer by active custom id")
+
+    awaiter = Task.async(fn -> AgentRun.await(run_id) end)
+    canceller = Task.async(fn -> AgentRun.cancel(run_id, "stop custom by id") end)
+
+    assert eventually(fn ->
+             state = :sys.get_state(run)
+             if state.await_waiters != [] and state.cancel_waiters != [], do: :ok
+           end) == :ok
+
+    # This backend is blocked before it opens a stream. Releasing it lets the
+    # ordinary cancellation predicate observe the flag and preserves the normal
+    # cancelled outcome rather than testing cancellation by killing the worker.
+    send(worker, :release)
+    assert Task.await(canceller) == {:ok, :cancelled}
+    assert Task.await(awaiter) == {:error, {:cancelled, "stop custom by id"}}
+
+    assert %{status: :cancelled, outcome: {:error, {:cancelled, "stop custom by id"}}} =
+             AgentRun.status(run_id)
+
+    assert {:ok, record} = Outcomes.fetch(run_id)
+    assert record.pid == run
+    assert record.status == :cancelled
+    assert :error = AgentRunSupervisor.lookup(runs, run_id)
+    assert :error = AgentRunSupervisor.lookup(run_id)
+  end
+
+  test "normal, shutdown and brutal run stops all terminate their driver worker", %{
+    scope: scope,
+    sessions: sessions,
+    tools: tools,
+    runs: runs
+  } do
+    Enum.each([:normal, :shutdown, :kill], fn stop_mode ->
+      session_id = "stop-#{stop_mode}"
+      run_id = "run_stop_#{stop_mode}"
+      {:ok, session} = Sessions.open(sessions, session_id)
+      test_pid = self()
+      {:ok, script} = Agent.start_link(fn -> [{:blocking_start, test_pid}] end)
+
+      {:ok, run, ^run_id} =
+        AgentRun.start(
+          supervisor: runs,
+          session: session,
+          client: make_client(scope, fn _ -> script end),
+          tools: tools,
+          run_id: run_id,
+          prompt: "block before stream"
+        )
+
+      assert_receive {:stream_start_in_flight, worker}, 2_000
+      run_ref = Process.monitor(run)
+      worker_ref = Process.monitor(worker)
+
+      case stop_mode do
+        :normal -> assert :ok = GenServer.stop(run, :normal)
+        :shutdown -> Process.exit(run, :shutdown)
+        :kill -> Process.exit(run, :kill)
+      end
+
+      expected_run_reason = if stop_mode == :kill, do: :killed, else: stop_mode
+      assert_receive {:DOWN, ^run_ref, :process, ^run, ^expected_run_reason}, 1_000
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker, _worker_reason}, 1_000
+      refute Process.alive?(worker)
+
+      # Even :kill, which cannot run terminate/2, leaves no active handle. The
+      # Outcomes monitor removes it independently of message ordering.
+      assert eventually(fn ->
+               case Outcomes.lookup_active(run_id) do
+                 :error -> :ok
+                 _other -> nil
+               end
+             end) == :ok
+    end)
+  end
+
+  test "brutal run kill cascades to arbitrary tool runners and stream consumers", %{
+    scope: scope,
+    sessions: sessions,
+    tools: tools,
+    runs: runs
+  } do
+    {:ok, tool_session} = Sessions.open(sessions, "kill-tool-tree")
+
+    {:ok, tool_script} =
+      Agent.start_link(fn ->
+        [
+          {:tool_calls,
+           [
+             %{id: "kill_tool", name: "blocking_tool", arguments: %{"step" => "owned"}}
+           ]}
+        ]
+      end)
+
+    {:ok, tool_run, _} =
+      AgentRun.start(
+        supervisor: runs,
+        session: tool_session,
+        client: make_client(scope, fn _ -> tool_script end),
+        tools: tools,
+        prompt: "own a non-executor tool"
+      )
+
+    assert_receive {:blocking_tool_started, "owned", "kill_tool", tool_runner}, 2_000
+    tool_worker = :sys.get_state(tool_run).worker_pid
+    tool_run_ref = Process.monitor(tool_run)
+    tool_worker_ref = Process.monitor(tool_worker)
+    tool_runner_ref = Process.monitor(tool_runner)
+    Process.exit(tool_run, :kill)
+
+    assert_receive {:DOWN, ^tool_run_ref, :process, ^tool_run, :killed}, 1_000
+    assert_receive {:DOWN, ^tool_worker_ref, :process, ^tool_worker, _}, 1_000
+    assert_receive {:DOWN, ^tool_runner_ref, :process, ^tool_runner, _}, 1_000
+    refute Process.alive?(tool_runner)
+
+    {:ok, stream_session} = Sessions.open(sessions, "kill-stream-tree")
+    test_pid = self()
+    {:ok, stream_script} = Agent.start_link(fn -> [{:blocking_stream, test_pid}] end)
+
+    {:ok, stream_run, _} =
+      AgentRun.start(
+        supervisor: runs,
+        session: stream_session,
+        client: make_client(scope, fn _ -> stream_script end),
+        tools: tools,
+        prompt: "own a stream consumer"
+      )
+
+    assert_receive {:stream_in_flight, stream_consumer}, 2_000
+    stream_worker = :sys.get_state(stream_run).worker_pid
+    stream_run_ref = Process.monitor(stream_run)
+    stream_worker_ref = Process.monitor(stream_worker)
+    stream_consumer_ref = Process.monitor(stream_consumer)
+    Process.exit(stream_run, :kill)
+
+    assert_receive {:DOWN, ^stream_run_ref, :process, ^stream_run, :killed}, 1_000
+    assert_receive {:DOWN, ^stream_worker_ref, :process, ^stream_worker, _}, 1_000
+    assert_receive {:DOWN, ^stream_consumer_ref, :process, ^stream_consumer, _}, 1_000
+    refute Process.alive?(stream_consumer)
+  end
+
   test "parallel runs on a shared scope retain isolated session_id, run_id, and tool_call_id across events",
        %{
          ctx: ctx,
@@ -396,6 +579,77 @@ defmodule PurpleChonkyWhale.AgentRunTest do
     assert_received {:tool_pre_event, "beta", ^run_b_id, "call_b1"}
     assert_received {:tool_post_event, "alpha", ^run_a_id, "call_a1"}
     assert_received {:tool_post_event, "beta", ^run_b_id, "call_b1"}
+  end
+
+  test "session close deterministically fails and replies to waiters without pretending to persist a terminal event",
+       %{
+         ctx: ctx,
+         scope: scope,
+         sessions: sessions,
+         tools: tools,
+         runs: runs
+       } do
+    test_pid = self()
+
+    {:ok, _subscription} =
+      Context.on(ctx, :"run/failed", fn event ->
+        send(test_pid, {:run_failed_emitted, event})
+      end)
+
+    {:ok, session} = Sessions.open(sessions, "session-close-run")
+    {:ok, script} = Agent.start_link(fn -> [{:blocking_start, test_pid}] end)
+
+    {:ok, run, run_id} =
+      AgentRun.start(
+        supervisor: runs,
+        session: session,
+        client: make_client(scope, fn _ -> script end),
+        tools: tools,
+        run_id: "run_session_close",
+        prompt: "stay in flight"
+      )
+
+    assert_receive {:stream_start_in_flight, worker}, 2_000
+    run_ref = Process.monitor(run)
+    worker_ref = Process.monitor(worker)
+    awaiter = Task.async(fn -> AgentRun.await(run_id) end)
+    canceller = Task.async(fn -> AgentRun.cancel(run_id, "cancel racing session close") end)
+
+    # Both calls are registered by bare id in the custom registry. Cancellation
+    # cannot finish on its own because this backend is blocked before its stream
+    # registers; session DOWN must therefore decide the result, not worker order.
+    assert eventually(fn ->
+             state = :sys.get_state(run)
+             if state.await_waiters != [] and state.cancel_waiters != [], do: :ok
+           end) == :ok
+
+    assert :ok = Sessions.close(sessions, session)
+    assert Task.await(canceller) == {:ok, :failed}
+    assert Task.await(awaiter) == {:error, :session_closed}
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, _}, 1_000
+    assert_receive {:DOWN, ^run_ref, :process, ^run, :normal}, 1_000
+
+    assert %{status: :failed, outcome: {:error, :session_closed}} = AgentRun.status(run_id)
+    assert AgentRun.await(run) == {:error, :session_closed}
+    assert {:ok, :failed} = AgentRun.cancel(run_id, "after session close")
+    assert {:ok, record} = Outcomes.fetch(run)
+    assert record.status == :failed
+    assert record.outcome == {:error, :session_closed}
+
+    # No run/failed bus notification is allowed when its session append failed.
+    refute_receive {:run_failed_emitted, _event}, 100
+
+    # The durable log confirms the same thing: settlement is available in
+    # Outcomes, but no terminal event was fabricated into a dead session.
+    {:ok, reopened} = Sessions.open(sessions, "session-close-run")
+
+    terminal_events =
+      Enum.filter(
+        Session.events(reopened),
+        &(&1.type in [:"run/completed", :"run/failed", :"run/cancelled"])
+      )
+
+    assert terminal_events == []
   end
 
   test "cancelling during an active stream invokes ReqLLM stream cancel and settles once as cancelled",

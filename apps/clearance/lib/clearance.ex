@@ -33,7 +33,12 @@ defmodule Clearance do
   alias Clearance.Policy
   alias PurpleChonkyWhale.Security.Grant
 
-  @doc "Authorize one tool call payload. Fails closed if the policy is gone."
+  @doc """
+  Authorize one tool call payload. Fails closed if the policy is gone.
+
+  A finite timeout also cancels the queued/active approval and kills its
+  asker; late answers cannot authorize the call or leave a new lease.
+  """
   @spec check(pid(), map(), timeout()) :: {:allow, Grant.t()} | {:deny, String.t()}
   def check(policy, call, timeout \\ :infinity) when is_pid(policy) and is_map(call) do
     Policy.check(policy, call, timeout)
@@ -62,14 +67,25 @@ defmodule Clearance do
   @spec leases(pid()) :: [Grant.t()]
   def leases(policy) when is_pid(policy), do: Policy.leases(policy)
 
-  @doc "Add a TTL lease to `policy` programmatically."
-  @spec grant_lease(pid(), [atom()], keyword()) :: {:ok, Grant.t()}
+  @doc """
+  Add a TTL lease to `policy` programmatically.
+
+  `:ttl_ms` must be a positive integer; otherwise returns
+  `{:error, {:invalid_ttl_ms, value}}` and adds no lease.
+  """
+  @spec grant_lease(pid(), [atom()], keyword()) ::
+          {:ok, Grant.t()} | {:error, {:invalid_ttl_ms, term()}}
   def grant_lease(policy, capabilities, opts \\ [])
       when is_pid(policy) and is_list(capabilities) do
     Policy.grant_lease(policy, capabilities, opts)
   end
 
-  @doc "Revoke all active TTL leases."
+  @doc """
+  Revoke all active TTL leases and advance the approval epoch.
+
+  Old prompt answers are invalidated; queued calls are re-evaluated under the
+  new epoch rather than dropped.
+  """
   @spec revoke_all(pid()) :: :ok
   def revoke_all(policy) when is_pid(policy), do: Policy.revoke_all(policy)
 

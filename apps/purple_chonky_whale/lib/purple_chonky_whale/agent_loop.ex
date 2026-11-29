@@ -37,6 +37,10 @@ defmodule PurpleChonkyWhale.AgentLoop do
       when a provider stream opens and `(nil -> any())` when it closes
     * `:on_tool_start` — optional `(String.t(), pid() -> any())` callback
       invoked when a tool call begins executing
+    * `:owner_pid` — optional lifecycle owner (used by `AgentRun`). Stream/tool
+      runners link themselves to it before doing any work and wait for its
+      registration acknowledgement, closing the spawn-vs-owner-kill race.
+      Direct `AgentLoop` callers leave this unset and keep the original behavior.
     * `:should_cancel?` — optional `(-> false | {:cancel, term()})` predicate
       polled at step, chunk, and tool boundaries
   """
@@ -59,6 +63,7 @@ defmodule PurpleChonkyWhale.AgentLoop do
       tool_concurrency: Keyword.get(opts, :tool_concurrency, System.schedulers_online()),
       on_stream: Keyword.get(opts, :on_stream, fn _ -> :ok end),
       on_tool_start: Keyword.get(opts, :on_tool_start, fn _, _ -> :ok end),
+      owner_pid: Keyword.get(opts, :owner_pid),
       should_cancel?: Keyword.get(opts, :should_cancel?, fn -> false end)
     }
 
@@ -134,6 +139,36 @@ defmodule PurpleChonkyWhale.AgentLoop do
         end
       end
     end)
+  end
+
+  defp spawn_owned_monitor(nil, fun), do: spawn_monitor(fun)
+
+  defp spawn_owned_monitor(owner_pid, fun) do
+    parent = self()
+
+    :erlang.spawn_opt(
+      fn ->
+        # Self-linking is essential: Process.link/1 always links the caller, so
+        # the parent cannot atomically install this ownership edge on our behalf.
+        # No user stream/tool code runs until AgentRun has indexed this pid.
+        Process.link(owner_pid)
+        parent_ref = Process.monitor(parent)
+
+        receive do
+          {:agent_run_runner_start, ^owner_pid} ->
+            Process.demonitor(parent_ref, [:flush])
+
+          {:DOWN, ^parent_ref, :process, ^parent, reason} ->
+            # The worker/Task died before it could register us. Avoid sending a
+            # second, unrecognised EXIT to the still-live AgentRun.
+            Process.unlink(owner_pid)
+            exit(reason)
+        end
+
+        fun.()
+      end,
+      [:monitor]
+    )
   end
 
   defp format_cancel_reason(reason) when is_binary(reason), do: reason
@@ -223,7 +258,7 @@ defmodule PurpleChonkyWhale.AgentLoop do
     parent = self()
 
     {pid, ref} =
-      spawn_monitor(fn ->
+      spawn_owned_monitor(loop_ctx.owner_pid, fn ->
         result =
           try do
             stream
@@ -462,7 +497,7 @@ defmodule PurpleChonkyWhale.AgentLoop do
         :ets.insert(loop_ctx.tracker, {{:started, id_str}, true})
 
         {pid, ref} =
-          spawn_monitor(fn ->
+          spawn_owned_monitor(loop_ctx.owner_pid, fn ->
             res = Tools.execute(tools, call.name, call.arguments, %{tool_call_id: id_str})
             send(parent, {:tool_done, self(), res})
           end)

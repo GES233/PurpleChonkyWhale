@@ -240,6 +240,75 @@ defmodule Noctilucent.PolicyTest do
     _ = ctx
   end
 
+  test "passes approval_caps through instead of dropping composition policy", %{tmp_dir: dir} do
+    test_pid = self()
+
+    ask = fn req ->
+      send(test_pid, {:approval_cap_ask, req.high_risk?, req.leaseable_capabilities})
+      :once
+    end
+
+    {_ctx, _tools, policy} =
+      mount_stack(dir,
+        ask: ask,
+        auto_allow: [:fs_read, :fs_write],
+        approval_caps: [:fs_write]
+      )
+
+    assert :sys.get_state(policy).approval_caps == [:fs_write]
+
+    assert {:allow, _grant} =
+             Policy.authorize(policy, %{
+               name: "write",
+               arguments: %{"file_path" => "out.txt", "content" => "x"},
+               capabilities: [:fs_write]
+             })
+
+    # auto_allow alone would skip the prompt; approval_caps keeps it high-risk.
+    assert_received {:approval_cap_ask, true, []}
+  end
+
+  test "custom force_ask? adds prompts without overriding the Elixir safeguard", %{
+    tmp_dir: dir
+  } do
+    test_pid = self()
+
+    custom_force_ask = fn name, _args, _caps ->
+      send(test_pid, {:custom_force_ask, name})
+      name == "custom"
+    end
+
+    ask = fn req ->
+      send(test_pid, {:custom_prompt, req.tool, req.high_risk?})
+      :once
+    end
+
+    {_ctx, _tools, policy} =
+      mount_stack(dir,
+        ask: ask,
+        auto_allow: [:custom, :exec],
+        force_ask?: custom_force_ask
+      )
+
+    force_ask? = :sys.get_state(policy).force_ask?
+
+    # The custom callback returns false for execute, but the adapter's built-in
+    # in-process Elixir rule still wins (logical OR, not replacement).
+    assert force_ask?.("execute", %{"runtime" => "elixir"}, [:exec])
+    refute force_ask?.("execute", %{"runtime" => "shell"}, [:exec])
+    assert force_ask?.("custom", %{}, [:custom])
+
+    assert {:allow, _grant} =
+             Policy.authorize(policy, %{
+               name: "custom",
+               arguments: %{},
+               capabilities: [:custom]
+             })
+
+    assert_received {:custom_force_ask, "custom"}
+    assert_received {:custom_prompt, "custom", true}
+  end
+
   defp await_binding(ctx, key, attempts \\ 50)
   defp await_binding(_ctx, key, 0), do: raise("#{key} not bound")
 

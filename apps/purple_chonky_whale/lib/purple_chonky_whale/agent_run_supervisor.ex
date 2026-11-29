@@ -10,6 +10,15 @@ defmodule PurpleChonkyWhale.AgentRunSupervisor do
   Each run is supervised with `restart: :temporary`: an interrupted run must
   never be blindly restarted by OTP, because its in-flight tool calls may have
   had side effects with unknown outcomes.
+
+  The registry in this handle is the composition-local ownership and uniqueness
+  index: `lookup/2`, `active_for_session/2` and `list_active/1` deliberately see
+  only that composition. `AgentRun` additionally maintains a monitor-cleaned
+  active-handle index in `AgentRun.Outcomes` so its bare-run-id API works for a
+  custom handle too. Custom runs are **not** registered in the default registry;
+  concurrent duplicate explicit ids are reported as ambiguous rather than being
+  allowed to cross composition boundaries. Terminal outcomes retain the bounded
+  `Outcomes` cache and eviction rules after either kind of supervisor exits.
   """
 
   use Dexterous.Component, provide: [:runs]

@@ -23,10 +23,26 @@ defmodule Noctilucent.CLI do
   `/sessions` `/resume ID` `/log` `/grants` `/revoke`.
 
   Terminal output is owned by the REPL process. The stdin reader only forwards
-  lines, and seam listeners only forward render events. The REPL prints an
-  input prompt only while idle, then handles those events itself while idle,
-  running, or waiting for approval. This keeps asynchronous output from racing
-  independently through prompts and approval questions.
+  lines, and seam listeners only forward render events. One event dispatcher
+  owns the explicit `:idle` / `:running` / `:awaiting_approval` /
+  `:cancelling` / `:eof` lifecycle; `transition/2` rejects illegal phase
+  changes. The input prompt is printed only by `:idle`, while queued input and
+  render events retain their FIFO ordering across a run. EOF during active work
+  closes further input and auto-denies prompts; the terminal `:eof` phase is
+  entered only after that work settles and already-queued input is consumed.
+
+  Approval prompts are correlated to the active run by `request.run_id`.
+  Missing or stale ids are denied without rendering a prompt, and settling a
+  run rejects both its visible prompt and any still-queued approval requests,
+  so an old question can never leak into the next turn. The process awaiting
+  `AgentRun.await/2` is monitored: an abnormal `:DOWN` fails the turn, rejects
+  its approval, and returns the REPL to idle instead of waiting forever.
+
+  While an approval is open, `/cancel` denies that prompt and cancels its run;
+  `/revoke` revokes leases but leaves the prompt open. These are the only
+  specially handled approval commands. Every other line (including another
+  slash command) keeps the existing approval-choice semantics, with unknown
+  input failing closed to deny.
 
   Attach images inline with `@path/to/image.png` (png/jpeg/gif/webp, ≤ 5 MB,
   resolved against the working directory); attachments are ignored with a
@@ -223,7 +239,12 @@ defmodule Noctilucent.CLI do
       persona: config.persona,
       cwd: cwd,
       vision?: tools.env[:vision?] != false,
-      memory: memory
+      memory: memory,
+      phase: :idle,
+      pending: [],
+      input_closed?: false,
+      run: nil,
+      approval: nil
     })
   end
 
@@ -471,89 +492,243 @@ defmodule Noctilucent.CLI do
     end)
   end
 
-  defp loop(state, queue \\ [], eof? \\ false) do
-    case next_line(queue, eof?) do
-      :eof ->
-        IO.puts("\n(input closed — bye)")
+  @active_phases [:running, :awaiting_approval, :cancelling]
 
-      {:line, "", rest, eof?} ->
-        loop(state, rest, eof?)
+  @legal_transitions %{
+    idle: [:running, :eof],
+    running: [:awaiting_approval, :cancelling, :idle],
+    awaiting_approval: [:running, :cancelling, :idle],
+    cancelling: [:idle],
+    eof: []
+  }
 
-      {:line, cmd, _rest, _eof?} when cmd in ["/quit", "/exit"] ->
-        IO.puts("bye (session: #{state.session_id})")
+  @approval_commands %{"/cancel" => :cancel, "/revoke" => :revoke}
 
-      {:line, "/cancel", rest, eof?} ->
-        IO.puts("[no active run to cancel]")
-        loop(state, rest, eof?)
+  # The top-level loop runs until /quit or EOF. The compatibility await_run/5
+  # helper uses stop_at_idle? so it returns at the same boundary as the old
+  # run-scoped wait function instead of consuming the following REPL input.
+  defp loop(state, stop_at_idle? \\ false)
+  defp loop(%{phase: :eof} = state, _stop_at_idle?), do: state
 
-      {:line, "/reset", rest, eof?} ->
-        case open_session(
-               state.sessions,
-               fresh_id(state.persona),
-               state.system,
-               state.memory,
-               state.cwd
-             ) do
-          {:ok, {id, session}} ->
-            IO.puts("[reset — switched to fresh session #{id}]")
-            loop(%{state | session_id: id, session: session}, rest, eof?)
+  defp loop(state, stop_at_idle?) do
+    if stop_at_idle? and state.phase == :idle do
+      state
+    else
+      {event, state} = next_event(state)
 
-          {:error, reason} ->
-            IO.puts("[cannot reset: #{describe_open_error(reason)}]")
-            loop(state, rest, eof?)
-        end
-
-      {:line, "/help", rest, eof?} ->
-        IO.puts("commands:\n" <> commands_help())
-        loop(state, rest, eof?)
-
-      {:line, "/sessions", rest, eof?} ->
-        ids = state.sessions |> Sessions.list() |> Enum.sort()
-        IO.puts("[saved sessions (#{length(ids)}): #{Enum.join(ids, ", ")}]")
-        loop(state, rest, eof?)
-
-      {:line, "/resume " <> target, rest, eof?} ->
-        case String.trim(target) do
-          "" ->
-            IO.puts("[usage: /resume SESSION_ID]")
-            loop(state, rest, eof?)
-
-          target ->
-            case open_session(state.sessions, target, state.system, state.memory, state.cwd) do
-              {:ok, {id, session}} ->
-                count = length(Session.messages(session))
-                IO.puts("[resumed session #{id} (#{count} model-visible messages)]")
-                loop(%{state | session_id: id, session: session}, rest, eof?)
-
-              {:error, reason} ->
-                IO.puts("[cannot open session #{target}: #{describe_open_error(reason)}]")
-                loop(state, rest, eof?)
-            end
-        end
-
-      {:line, "/log", rest, eof?} ->
-        count = length(Session.messages(state.session))
-        IO.puts("[session #{state.session_id}: #{count} model-visible messages so far]")
-        loop(state, rest, eof?)
-
-      {:line, "/grants", rest, eof?} ->
-        state.policy |> Policy.leases() |> format_leases() |> IO.puts()
-        loop(state, rest, eof?)
-
-      {:line, "/revoke", rest, eof?} ->
-        :ok = Policy.revoke_all(state.policy)
-        IO.puts("[revoked all active capability leases]")
-        loop(state, rest, eof?)
-
-      {:line, "/" <> _unknown = cmd, rest, eof?} ->
-        IO.puts("[unknown command #{cmd} — #{Enum.map_join(@commands, ", ", &elem(&1, 0))}]")
-        loop(state, rest, eof?)
-
-      {:line, message, rest, eof?} ->
-        {queue, eof?} = run_turn(state, message, Enum.reverse(rest), eof?)
-        loop(state, queue, eof?)
+      case dispatch(state, event) do
+        {:cont, state} -> loop(state, stop_at_idle?)
+        {:halt, state} -> state
+      end
     end
   end
+
+  defp next_event(%{phase: :idle, pending: [line | rest]} = state) do
+    {{:stdin_line, line}, %{state | pending: rest}}
+  end
+
+  defp next_event(%{phase: :idle, input_closed?: true} = state), do: {:stdin_eof, state}
+
+  defp next_event(%{phase: :idle} = state) do
+    IO.write("\n> ")
+    {receive_event(), state}
+  end
+
+  defp next_event(state), do: {receive_event(), state}
+
+  defp receive_event do
+    receive do
+      {:stdin_line, _line} = event -> event
+      :stdin_eof -> :stdin_eof
+      {:render, _event} = event -> event
+      {:approval_request, _ref, _requester, _request} = event -> event
+      {:run_finished, _run_id, _outcome} = event -> event
+      {:DOWN, _ref, :process, _pid, _reason} = event -> event
+    end
+  end
+
+  @doc false
+  def transition(%{phase: phase} = state, phase), do: state
+
+  def transition(%{phase: phase} = state, next_phase) do
+    if next_phase in Map.get(@legal_transitions, phase, []) do
+      %{state | phase: next_phase}
+    else
+      raise ArgumentError,
+            "illegal CLI phase transition: #{inspect(phase)} -> #{inspect(next_phase)}"
+    end
+  end
+
+  # Every asynchronous message and every line of input passes through this one
+  # dispatcher. Handlers may perform terminal effects, but phase changes must
+  # go through transition/2 above.
+  defp dispatch(state, {:render, event}) do
+    render_event(event)
+    {:cont, state}
+  end
+
+  defp dispatch(
+         %{phase: phase, run: %{id: run_id}} = state,
+         {:run_finished, finished_run_id, outcome}
+       )
+       when phase in @active_phases and finished_run_id == run_id do
+    settle_run(state, outcome)
+  end
+
+  # A late result from an older run is harmless and must not print a second
+  # terminal banner for the current conversation.
+  defp dispatch(state, {:run_finished, _run_id, _outcome}), do: {:cont, state}
+
+  defp dispatch(
+         %{phase: phase, run: %{await_ref: await_ref}} = state,
+         {:DOWN, monitor_ref, :process, _pid, reason}
+       )
+       when phase in @active_phases and is_reference(await_ref) and monitor_ref == await_ref do
+    fail_await_task(state, reason)
+  end
+
+  defp dispatch(state, {:DOWN, _ref, :process, _pid, _reason}), do: {:cont, state}
+
+  defp dispatch(
+         %{phase: phase, run: %{id: run_id}} = state,
+         {:approval_request, ref, requester, request}
+       )
+       when phase in @active_phases do
+    cond do
+      not is_map(request) or Map.get(request, :run_id) != run_id ->
+        deny_approval(ref, requester)
+        {:cont, state}
+
+      phase != :running or state.input_closed? ->
+        deny_approval(ref, requester)
+        {:cont, state}
+
+      true ->
+        IO.puts("\n" <> format_approval_prompt(request))
+        approval = %{ref: ref, requester: requester, request: request}
+        {:cont, state |> Map.put(:approval, approval) |> transition(:awaiting_approval)}
+    end
+  end
+
+  # With no active run there can be no valid approval. This also catches a
+  # request that raced with run completion before the next turn starts.
+  defp dispatch(state, {:approval_request, ref, requester, _request}) do
+    deny_approval(ref, requester)
+    {:cont, state}
+  end
+
+  defp dispatch(%{phase: :idle} = state, :stdin_eof) do
+    IO.puts("\n(input closed — bye)")
+    {:halt, transition(state, :eof)}
+  end
+
+  defp dispatch(%{phase: :awaiting_approval} = state, :stdin_eof) do
+    state = reject_approval(state)
+
+    {:cont,
+     state
+     |> Map.put(:input_closed?, true)
+     |> transition(:running)}
+  end
+
+  defp dispatch(%{phase: phase} = state, :stdin_eof) when phase in @active_phases do
+    {:cont, %{state | input_closed?: true}}
+  end
+
+  defp dispatch(%{phase: :idle} = state, {:stdin_line, line}), do: idle_input(state, line)
+
+  defp dispatch(%{phase: :awaiting_approval} = state, {:stdin_line, line}) do
+    approval_input(state, line)
+  end
+
+  defp dispatch(%{phase: phase} = state, {:stdin_line, line})
+       when phase in [:running, :cancelling] do
+    active_input(state, line)
+  end
+
+  defp idle_input(state, ""), do: {:cont, state}
+
+  defp idle_input(state, cmd) when cmd in ["/quit", "/exit"] do
+    IO.puts("bye (session: #{state.session_id})")
+    {:halt, transition(state, :eof)}
+  end
+
+  defp idle_input(state, "/cancel") do
+    IO.puts("[no active run to cancel]")
+    {:cont, state}
+  end
+
+  defp idle_input(state, "/reset") do
+    case open_session(
+           state.sessions,
+           fresh_id(state.persona),
+           state.system,
+           state.memory,
+           state.cwd
+         ) do
+      {:ok, {id, session}} ->
+        IO.puts("[reset — switched to fresh session #{id}]")
+        {:cont, %{state | session_id: id, session: session}}
+
+      {:error, reason} ->
+        IO.puts("[cannot reset: #{describe_open_error(reason)}]")
+        {:cont, state}
+    end
+  end
+
+  defp idle_input(state, "/help") do
+    IO.puts("commands:\n" <> commands_help())
+    {:cont, state}
+  end
+
+  defp idle_input(state, "/sessions") do
+    ids = state.sessions |> Sessions.list() |> Enum.sort()
+    IO.puts("[saved sessions (#{length(ids)}): #{Enum.join(ids, ", ")}]")
+    {:cont, state}
+  end
+
+  defp idle_input(state, "/resume " <> target) do
+    case String.trim(target) do
+      "" ->
+        IO.puts("[usage: /resume SESSION_ID]")
+        {:cont, state}
+
+      target ->
+        case open_session(state.sessions, target, state.system, state.memory, state.cwd) do
+          {:ok, {id, session}} ->
+            count = length(Session.messages(session))
+            IO.puts("[resumed session #{id} (#{count} model-visible messages)]")
+            {:cont, %{state | session_id: id, session: session}}
+
+          {:error, reason} ->
+            IO.puts("[cannot open session #{target}: #{describe_open_error(reason)}]")
+            {:cont, state}
+        end
+    end
+  end
+
+  defp idle_input(state, "/log") do
+    count = length(Session.messages(state.session))
+    IO.puts("[session #{state.session_id}: #{count} model-visible messages so far]")
+    {:cont, state}
+  end
+
+  defp idle_input(state, "/grants") do
+    state.policy |> Policy.leases() |> format_leases() |> IO.puts()
+    {:cont, state}
+  end
+
+  defp idle_input(state, "/revoke") do
+    :ok = revoke_leases(state)
+    {:cont, state}
+  end
+
+  defp idle_input(state, "/" <> _unknown = cmd) do
+    IO.puts("[unknown command #{cmd} — #{Enum.map_join(@commands, ", ", &elem(&1, 0))}]")
+    {:cont, state}
+  end
+
+  defp idle_input(state, message), do: start_turn(state, message)
 
   @doc false
   def next_line([head | rest], eof?), do: {:line, head, rest, eof?}
@@ -578,105 +753,207 @@ defmodule Noctilucent.CLI do
     end
   end
 
-  defp run_turn(state, message, pending, eof?) do
+  defp start_turn(state, message) do
+    # An approval request can race with the previous run's terminal result.
+    # No request is valid in idle, so drain it before assigning a new run id.
+    drain_approval_requests()
+
     {text, parts, notices} = build_prompt(message, state.cwd, state.vision?)
     Enum.each(notices, &IO.puts("[#{&1}]"))
 
-    {:ok, run_pid, run_id} =
-      AgentRun.start(
-        session: state.session,
-        session_id: state.session_id,
-        client: state.llm,
-        tools: state.tools,
-        prompt: text,
-        parts: parts
-      )
+    case AgentRun.start(
+           session: state.session,
+           session_id: state.session_id,
+           client: state.llm,
+           tools: state.tools,
+           prompt: text,
+           parts: parts
+         ) do
+      {:ok, run_pid, run_id} ->
+        {await_pid, await_ref} = start_await_monitor(run_pid, run_id)
+        run = %{pid: run_pid, id: run_id, await_pid: await_pid, await_ref: await_ref}
+        {:cont, state |> Map.put(:run, run) |> transition(:running)}
 
+      {:error, reason} ->
+        print_run_outcome("not started", {:error, reason})
+        {:cont, state}
+    end
+  end
+
+  # Atomic spawn+monitor is intentional: unlike Task.start followed by
+  # Process.monitor, a fast awaiter cannot die before its monitor exists.
+  # The awaiter converts AgentRun.await exceptions into a terminal outcome;
+  # an external kill or other abnormal exit reaches the dispatcher as DOWN.
+  defp start_await_monitor(run_pid, run_id) do
     repl = self()
-    Task.start(fn -> send(repl, {:run_finished, run_id, AgentRun.await(run_pid)}) end)
 
-    await_run(run_pid, run_id, pending, eof?)
+    spawn_monitor(fn ->
+      outcome =
+        try do
+          AgentRun.await(run_pid)
+        rescue
+          error -> {:error, {:await_task_failure, error}}
+        catch
+          kind, reason -> {:error, {:await_task_failure, {kind, reason}}}
+        end
+
+      send(repl, {:run_finished, run_id, outcome})
+    end)
+  end
+
+  defp active_input(%{phase: phase} = state, "/cancel")
+       when phase in [:running, :cancelling] do
+    IO.puts("\n[cancelling #{state.run.id}...]")
+
+    if phase == :running do
+      start_cancel_task(state.run.pid, "cancelled by user")
+      {:cont, transition(state, :cancelling)}
+    else
+      {:cont, state}
+    end
+  end
+
+  defp active_input(state, "/steer " <> text) do
+    case String.trim(text) do
+      "" ->
+        :ok
+
+      text ->
+        case AgentRun.steer(state.run.pid, text) do
+          {:ok, _} ->
+            IO.puts("\n[steered into #{state.run.id}]")
+
+          {:error, _reason} ->
+            IO.puts("\n[#{state.run.id} has already finished — nothing to steer]")
+        end
+    end
+
+    {:cont, state}
+  end
+
+  defp active_input(state, ""), do: {:cont, state}
+
+  defp active_input(state, other) do
+    {:cont, %{state | pending: state.pending ++ [other]}}
+  end
+
+  defp approval_input(state, line) do
+    case Map.get(@approval_commands, line, :choice) do
+      :cancel ->
+        state = reject_approval(state)
+        IO.puts("\n[cancelling #{state.run.id}...]")
+        start_cancel_task(state.run.pid, "cancelled by user")
+        {:cont, transition(state, :cancelling)}
+
+      :revoke ->
+        # Lease administration is orthogonal to this one tool decision. Keep
+        # the same prompt open rather than silently turning /revoke into deny.
+        :ok = revoke_leases(state)
+        {:cont, state}
+
+      :choice ->
+        %{ref: ref, requester: requester, request: request} = state.approval
+        choice = parse_approval_choice(line, request)
+        send(requester, {:approval_reply, ref, choice})
+        {:cont, state |> Map.put(:approval, nil) |> transition(:running)}
+    end
+  end
+
+  defp revoke_leases(%{policy: nil}) do
+    IO.puts("[no policy is available to revoke leases]")
+    :ok
+  end
+
+  defp revoke_leases(state) do
+    :ok = Policy.revoke_all(state.policy)
+    IO.puts("[revoked all active capability leases]")
+    :ok
+  end
+
+  defp settle_run(state, outcome) do
+    state = demonitor_await(state)
+    state = reject_approval(state)
+    drain_approval_requests()
+    print_run_outcome(state.run.id, outcome)
+    {:cont, state |> Map.put(:run, nil) |> transition(:idle)}
+  end
+
+  defp fail_await_task(state, reason) do
+    run_id = state.run.id
+    run_pid = state.run.pid
+    state = reject_approval(state)
+    drain_approval_requests()
+    start_cancel_task(run_pid, "await task stopped")
+    print_run_outcome(run_id, {:error, {:await_task_down, reason}})
+    {:cont, state |> Map.put(:run, nil) |> transition(:idle)}
+  end
+
+  defp demonitor_await(%{run: %{await_ref: ref}} = state) when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+    {:ok, run} = Map.fetch(state, :run)
+    %{state | run: %{run | await_ref: nil}}
+  end
+
+  defp demonitor_await(state), do: state
+
+  defp reject_approval(%{approval: nil} = state), do: state
+
+  defp reject_approval(state) do
+    %{ref: ref, requester: requester} = state.approval
+    deny_approval(ref, requester)
+    %{state | approval: nil}
+  end
+
+  defp deny_approval(ref, requester), do: send(requester, {:approval_reply, ref, :deny})
+
+  # Clear queued questions without disturbing stdin, render, or terminal-run
+  # messages. Clearance serializes prompts per policy, but stale requests from
+  # a cancelled run can still be waiting in this mailbox behind other events.
+  defp drain_approval_requests do
+    receive do
+      {:approval_request, ref, requester, _request} ->
+        deny_approval(ref, requester)
+        drain_approval_requests()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp start_cancel_task(run_pid, reason) do
+    _ =
+      Task.start(fn ->
+        try do
+          AgentRun.cancel(run_pid, reason)
+        rescue
+          _error -> :ok
+        catch
+          :exit, _reason -> :ok
+        end
+      end)
+
+    :ok
   end
 
   @doc false
-  def await_run(run_pid, run_id, pending, eof?) do
-    receive do
-      {:run_finished, ^run_id, outcome} ->
-        print_run_outcome(run_id, outcome)
-        {Enum.reverse(pending), eof?}
+  def await_run(run_pid, run_id, pending, eof?, opts \\ []) do
+    state = %{
+      phase: :running,
+      # The old helper accepted a reversed pending accumulator. Keep that
+      # internal-but-tested contract while the main state uses FIFO order.
+      pending: Enum.reverse(pending),
+      input_closed?: eof?,
+      policy: Keyword.get(opts, :policy),
+      run: %{
+        pid: run_pid,
+        id: run_id,
+        await_pid: Keyword.get(opts, :await_pid),
+        await_ref: Keyword.get(opts, :await_ref)
+      },
+      approval: nil
+    }
 
-      {:render, event} ->
-        render_event(event)
-        await_run(run_pid, run_id, pending, eof?)
-
-      {:approval_request, ref, requester, request} ->
-        if eof? do
-          send(requester, {:approval_reply, ref, :deny})
-          await_run(run_pid, run_id, pending, eof?)
-        else
-          IO.puts("\n" <> format_approval_prompt(request))
-          await_approval_reply(run_pid, run_id, ref, requester, request, pending, eof?)
-        end
-
-      {:stdin_line, "/cancel"} ->
-        IO.puts("\n[cancelling #{run_id}...]")
-        Task.start(fn -> AgentRun.cancel(run_pid, "cancelled by user") end)
-        await_run(run_pid, run_id, pending, eof?)
-
-      {:stdin_line, "/steer " <> text} ->
-        case String.trim(text) do
-          "" ->
-            :ok
-
-          text ->
-            case AgentRun.steer(run_pid, text) do
-              {:ok, _} ->
-                IO.puts("\n[steered into #{run_id}]")
-
-              {:error, _reason} ->
-                IO.puts("\n[#{run_id} has already finished — nothing to steer]")
-            end
-        end
-
-        await_run(run_pid, run_id, pending, eof?)
-
-      {:stdin_line, ""} ->
-        await_run(run_pid, run_id, pending, eof?)
-
-      {:stdin_line, other} ->
-        await_run(run_pid, run_id, [other | pending], eof?)
-
-      :stdin_eof ->
-        await_run(run_pid, run_id, pending, true)
-    end
-  end
-
-  defp await_approval_reply(run_pid, run_id, ref, requester, request, pending, eof?) do
-    receive do
-      {:run_finished, ^run_id, outcome} ->
-        send(requester, {:approval_reply, ref, :deny})
-        print_run_outcome(run_id, outcome)
-        {Enum.reverse(pending), eof?}
-
-      {:render, event} ->
-        render_event(event)
-        await_approval_reply(run_pid, run_id, ref, requester, request, pending, eof?)
-
-      {:stdin_line, "/cancel"} ->
-        send(requester, {:approval_reply, ref, :deny})
-        IO.puts("\n[cancelling #{run_id}...]")
-        Task.start(fn -> AgentRun.cancel(run_pid, "cancelled by user") end)
-        await_run(run_pid, run_id, pending, eof?)
-
-      {:stdin_line, line} ->
-        choice = parse_approval_choice(line, request)
-        send(requester, {:approval_reply, ref, choice})
-        await_run(run_pid, run_id, pending, eof?)
-
-      :stdin_eof ->
-        send(requester, {:approval_reply, ref, :deny})
-        await_run(run_pid, run_id, pending, true)
-    end
+    state = loop(state, true)
+    {state.pending, state.input_closed?}
   end
 
   defp print_run_outcome(run_id, outcome) do

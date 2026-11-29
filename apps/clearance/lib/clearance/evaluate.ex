@@ -16,7 +16,9 @@ defmodule Clearance.Evaluate do
     5. otherwise the call needs approval
 
   Steps 2 and 3 are skipped for high-risk calls, so a standing lease can
-  never authorize something the policy wants a human to see every time.
+  never authorize something the policy wants a human to see every time. A
+  matching lease is returned intact, preserving every restriction on the
+  original `%Grant{}` rather than just its capabilities and expiry.
   """
 
   alias PurpleChonkyWhale.Security.Grant
@@ -48,14 +50,10 @@ defmodule Clearance.Evaluate do
          Grant.new(capabilities: caps, source: :policy, reason: "auto-allowed capability")}
 
       not high_risk? and lease != nil ->
-        {:allow,
-         Grant.new(
-           capabilities: caps,
-           tools: lease.tools,
-           expires_at: lease.expires_at,
-           source: :lease,
-           reason: lease.reason || "active TTL lease"
-         )}
+        # Reuse the original grant rather than reconstructing a capability-only
+        # one. In particular, initial custom grants may carry path, runtime,
+        # tool, network, and expiry restrictions that must survive reuse.
+        {:allow, lease}
 
       Map.get(policy, :asker) == nil ->
         {:deny, no_asker_reason(name, caps, lint)}

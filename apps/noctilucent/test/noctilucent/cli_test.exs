@@ -3,7 +3,7 @@ defmodule Noctilucent.CLITest do
 
   import ExUnit.CaptureIO
 
-  alias Noctilucent.CLI
+  alias Noctilucent.{CLI, Policy}
 
   test "defaults to the personal persona in the launch cwd" do
     assert {:ok, config} = CLI.parse_args([])
@@ -142,6 +142,29 @@ defmodule Noctilucent.CLITest do
     end
   end
 
+  describe "phase transitions" do
+    test "run, approval, cancellation, and EOF use explicit legal transitions" do
+      idle = %{phase: :idle}
+      running = CLI.transition(idle, :running)
+      awaiting = CLI.transition(running, :awaiting_approval)
+      cancelling = CLI.transition(awaiting, :cancelling)
+
+      assert running.phase == :running
+      assert awaiting.phase == :awaiting_approval
+      assert cancelling.phase == :cancelling
+      assert CLI.transition(cancelling, :idle).phase == :idle
+      assert CLI.transition(idle, :eof).phase == :eof
+
+      assert_raise ArgumentError, ~r/illegal CLI phase transition/, fn ->
+        CLI.transition(idle, :awaiting_approval)
+      end
+
+      assert_raise ArgumentError, ~r/illegal CLI phase transition/, fn ->
+        CLI.transition(%{phase: :eof}, :running)
+      end
+    end
+  end
+
   describe "terminal event loop" do
     test "only an idle wait prints the input prompt" do
       send(self(), {:stdin_line, "/quit"})
@@ -199,14 +222,7 @@ defmodule Noctilucent.CLITest do
     test "approval consumes render events without printing the ordinary input prompt" do
       ref = make_ref()
 
-      request = %{
-        tool: "write",
-        summary: "write -> out.txt",
-        capabilities: [:fs_write],
-        warnings: [],
-        leaseable_capabilities: [:fs_write],
-        default_lease_ms: 900_000
-      }
+      request = approval_request("run-3", "write -> out.txt")
 
       send(self(), {:approval_request, ref, self(), request})
       send(self(), {:render, {:llm_chunk, ReqLLM.StreamChunk.text("working")}})
@@ -224,5 +240,156 @@ defmodule Noctilucent.CLITest do
       assert output =~ "== turn complete (run-3) =="
       refute output =~ "\n> "
     end
+
+    test "pending input keeps FIFO order, including the legacy await_run accumulator" do
+      send(self(), {:stdin_line, "third"})
+      send(self(), {:run_finished, "run-order", {:ok, "done"}})
+
+      capture_io(fn ->
+        assert {["first", "second", "third"], false} =
+                 CLI.await_run(self(), "run-order", ["second", "first"], false)
+      end)
+    end
+
+    test "an approval request for another run is denied without rendering its prompt" do
+      ref = make_ref()
+      send(self(), {:approval_request, ref, self(), approval_request("old-run", "old prompt")})
+      send(self(), {:run_finished, "current-run", {:ok, "done"}})
+
+      output =
+        capture_io(fn ->
+          assert {[], false} = CLI.await_run(self(), "current-run", [], false)
+        end)
+
+      assert_received {:approval_reply, ^ref, :deny}
+      refute output =~ "old prompt"
+      assert output =~ "== turn complete (current-run) =="
+    end
+
+    test "run completion rejects the visible prompt and drains queued stale approvals" do
+      current_ref = make_ref()
+      stale_ref = make_ref()
+
+      send(
+        self(),
+        {:approval_request, current_ref, self(), approval_request("run-stale", "current prompt")}
+      )
+
+      send(self(), {:run_finished, "run-stale", {:ok, "done"}})
+
+      send(
+        self(),
+        {:approval_request, stale_ref, self(), approval_request("older-run", "stale prompt")}
+      )
+
+      output =
+        capture_io(fn ->
+          assert {[], false} = CLI.await_run(self(), "run-stale", [], false)
+        end)
+
+      assert_received {:approval_reply, ^current_ref, :deny}
+      assert_received {:approval_reply, ^stale_ref, :deny}
+      assert output =~ "current prompt"
+      refute output =~ "stale prompt"
+
+      # Nothing left over from the old run can become the next run's question.
+      send(self(), {:run_finished, "next-run", {:ok, "done"}})
+
+      next_output =
+        capture_io(fn ->
+          assert {[], false} = CLI.await_run(self(), "next-run", [], false)
+        end)
+
+      refute next_output =~ "stale prompt"
+      refute next_output =~ "current prompt"
+    end
+
+    test "/revoke during approval revokes leases without consuming the prompt" do
+      policy =
+        start_supervised!(%{
+          id: :cli_approval_policy,
+          start: {Policy, :start_link, [[]]},
+          restart: :temporary
+        })
+
+      {:ok, _grant} = Policy.grant_lease(policy, [:fs_write], ttl_ms: 60_000)
+      ref = make_ref()
+
+      send(self(), {:approval_request, ref, self(), approval_request("run-revoke", "write")})
+      send(self(), {:stdin_line, "/revoke"})
+      send(self(), {:stdin_line, "y"})
+      send(self(), {:run_finished, "run-revoke", {:ok, "done"}})
+
+      output =
+        capture_io(fn ->
+          assert {[], false} =
+                   CLI.await_run(self(), "run-revoke", [], false, policy: policy)
+        end)
+
+      assert Policy.leases(policy) == []
+      assert_received {:approval_reply, ^ref, :once}
+      refute_received {:approval_reply, ^ref, :deny}
+      assert output =~ "[revoked all active capability leases]"
+      assert output =~ "== turn complete (run-revoke) =="
+    end
+
+    test "/cancel during approval denies the prompt and enters cancellation" do
+      ref = make_ref()
+      send(self(), {:approval_request, ref, self(), approval_request("run-cancel", "write")})
+      send(self(), {:stdin_line, "/cancel"})
+      send(self(), {:run_finished, "run-cancel", {:error, {:cancelled, "cancelled by user"}}})
+
+      output =
+        capture_io(fn ->
+          assert {[], false} = CLI.await_run(self(), "run-cancel", [], false)
+        end)
+
+      assert_received {:approval_reply, ^ref, :deny}
+      assert output =~ "[cancelling run-cancel...]"
+      assert output =~ "== turn cancelled"
+    end
+
+    test "await task DOWN rejects approval and returns to idle with a failed outcome" do
+      {await_pid, await_ref} =
+        spawn_monitor(fn ->
+          receive do
+            :hold -> :ok
+          end
+        end)
+
+      approval_ref = make_ref()
+
+      send(
+        self(),
+        {:approval_request, approval_ref, self(), approval_request("run-down", "write")}
+      )
+
+      Process.exit(await_pid, :kill)
+
+      output =
+        capture_io(fn ->
+          assert {[], false} =
+                   CLI.await_run(self(), "run-down", [], false,
+                     await_pid: await_pid,
+                     await_ref: await_ref
+                   )
+        end)
+
+      assert_received {:approval_reply, ^approval_ref, :deny}
+      assert output =~ "== turn failed: {:await_task_down, :killed} =="
+      refute output =~ "\n> "
+    end
+  end
+
+  defp approval_request(run_id, summary) do
+    %{
+      tool: "write",
+      summary: summary,
+      capabilities: [:fs_write],
+      warnings: [],
+      leaseable_capabilities: [:fs_write],
+      default_lease_ms: 900_000,
+      run_id: run_id
+    }
   end
 end
