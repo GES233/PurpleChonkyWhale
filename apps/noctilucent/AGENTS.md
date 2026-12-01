@@ -9,9 +9,14 @@ stays generic.
 
 - `Noctilucent.Presets` — the persona presets: `coding` / `personal` / `tutor`
   compositions of model, session dir, tool set, skill directory chain and
-  system prompt (`entries/2` + `system_prompt/2`). Mounts `:sandbox`
-  (`PurpleChonkyWhale.Sandbox`, `:workspace_write` for coding/personal and
-  `:read_only` for tutor, `network?: :on_grant`, `fail_open?: false`), mounts
+  system prompt (`entries/2` + `system_prompt/2`). A persona is a
+  *descriptor* (plain map: `model`, `tools`, `sandbox_mode`, `hmr?`,
+  `prompt`), not code — the built-ins are data literals, and
+  `config :noctilucent, :personas` shallow-merges overrides onto a built-in
+  or defines config-only personas (`descriptor/1` resolves; unknown names
+  raise `ArgumentError` from `entries/2`/`system_prompt/2`). Mounts `:sandbox`
+  (`PurpleChonkyWhale.Sandbox`, the descriptor's `sandbox_mode`,
+  `network?: :on_grant`, `fail_open?: false`), mounts
   `:memory` with persona-writable (`<home>/<persona>/memory`) → global
   read-only (`~/.agents/memory`) layers, sets `require_grant?: true`,
   `require_sandbox?: true`, `sandbox`, and `protected_dirs`/`allowed_runtimes`
@@ -28,19 +33,30 @@ stays generic.
   Clearance's `:asker`. The ladder, leases, prompt serialization and the
   shell/AST rules live in `apps/clearance`; mount `Clearance.Component`
   directly when you want a different asker.
+- `Noctilucent.Host` — the session host: a plain struct + functions (not a
+  GenServer) holding one composition (`ctx`, loader, seam handles) and its
+  session lifecycle. `start/1` validates cwd (returns `{:error, _}` — never
+  `System.halt`), starts the loader, registers `DexterousHMR` when the
+  descriptor's `hmr?` is set, awaits the seams, builds the system prompt and
+  opens the session (fresh logs are seeded with the persona's system prompt
+  plus the recalled memory as a second `system/message` — recalled memory is
+  model-visible, therefore logged; resumed sessions keep their log
+  untouched). `open_session/2` switches/resumes, `start_turn/3` hands a
+  prompt to `AgentRun`, `leases/1` / `revoke_all/1` wrap the policy (also on
+  plain `%{policy: ...}` maps). Front-end concerns are injected: the
+  approval asker via `:ask` (default deny-all), render subscriptions via the
+  front end's own `Context.on/3` against `host.ctx`.
 - `Noctilucent.CLI` — the terminal REPL (`mix noctilucent`, see
-  `lib/mix/tasks/noctilucent.ex`). Multi-turn over one session log, slash
+  `lib/mix/tasks/noctilucent.ex`): a thin front end over `Noctilucent.Host`.
+  Multi-turn over one session log, slash
   commands `/quit` `/cancel` `/steer` `/reset` `/sessions` `/resume` `/log`
   `/grants` `/revoke`, inline interactive tool approval prompts (`[y]` once,
   `[l]` 15m capability lease, `[n]` deny), and
   inline image attachments via `@path/to/img.png` (truncated trailing
   punctuation is stripped from tokens; corrupt/truncated images are skipped
-  with a notice via the read tool's `valid_image_data?/2`). A fresh session is seeded with the
-  persona's system prompt plus the recalled memory as a second
-  `system/message` (recalled memory is model-visible, therefore logged);
-  resumed sessions keep their log untouched. Rendering is driven by seam
-  events (`llm/chunk`, `tools/post-execute`, `tools/todo`, `memory/remember`),
-  not by the loop.
+  with a notice via the read tool's `valid_image_data?/2`). Rendering is
+  driven by seam events (`llm/chunk`, `tools/post-execute`, `tools/todo`,
+  `memory/remember`), not by the loop.
 - `examples/image_demo.exs` — one-shot image-reading demo against a live
   provider.
 

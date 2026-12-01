@@ -1,7 +1,10 @@
 defmodule Noctilucent.CLI do
   @moduledoc """
   The personal agent's terminal front end: a multi-turn REPL over one session
-  log per conversation, composed from a `Noctilucent.Presets` persona.
+  log per conversation. The CLI is a thin front end — composition, session
+  lifecycle and turn submission live in `Noctilucent.Host`; what remains here
+  is argument parsing, terminal rendering, the approval prompt and the REPL
+  phase machine.
 
       mix noctilucent                      # personal persona, default model
       mix noctilucent -p tutor             # pick a persona
@@ -10,7 +13,8 @@ defmodule Noctilucent.CLI do
 
   Options:
 
-    * `--persona, -p` — `coding` | `personal` | `tutor` (default: `personal`)
+    * `--persona, -p` — `coding` | `personal` | `tutor` (default: `personal`;
+      personas defined in `config :noctilucent, :personas` are accepted too)
     * `--model, -m` — ReqLLM model spec (default: the persona's)
     * `--base-url` — custom provider endpoint (relays, e.g.
       `https://api.kimi.com/coding` for `anthropic:kimi-for-coding`)
@@ -54,8 +58,8 @@ defmodule Noctilucent.CLI do
   `user/message` events and runs turns.
   """
 
-  alias Noctilucent.{Policy, Presets}
-  alias PurpleChonkyWhale.{AgentRun, Memory, Security.Grant, Session, Sessions, Tools}
+  alias Noctilucent.{Host, Presets}
+  alias PurpleChonkyWhale.{AgentRun, Security.Grant, Session}
   alias Dexterous.Context
 
   @switches [
@@ -167,85 +171,47 @@ defmodule Noctilucent.CLI do
   ## Run
 
   defp run(config) do
-    launch_cwd = File.cwd!()
-    cwd = Path.expand(config.cwd || launch_cwd, launch_cwd)
-
-    unless File.dir?(cwd) do
-      IO.puts(:stderr, "working directory does not exist or is not a directory: #{cwd}")
-      System.halt(2)
-    end
-
-    ctx = Dexterous.root()
     repl = self()
-    subscribe_renderers(ctx, repl)
 
-    entries_opts =
+    host_opts =
       [
-        cwd: cwd,
-        llm_opts: if_set(:base_url, config.base_url),
-        policy_opts: [ask: &request_approval(repl, &1)]
+        persona: config.persona,
+        ask: &request_approval(repl, &1)
       ] ++
+        if_set(:cwd, config.cwd) ++
         if_set(:home, config.home) ++
-        if_set(:model, config.model)
+        if_set(:model, config.model) ++
+        if_set(:base_url, config.base_url) ++
+        if_set(:session, config.session)
 
-    {:ok, loader} =
-      DexterousLoader.start_link(ctx, Presets.entries(config.persona, entries_opts))
+    case Host.start(host_opts) do
+      {:ok, host} ->
+        subscribe_renderers(host.ctx, repl)
 
-    # The coding persona's tool set includes recompile, which needs the HMR
-    # loop with this composition's loader registered.
-    if config.persona == :coding do
-      {:ok, _} = DexterousHMR.start_link()
-      :ok = DexterousHMR.register(loader)
+        IO.puts([
+          "persona: #{host.persona}\n",
+          "session: #{host.session_id}\n",
+          "cwd: #{host.cwd}\n",
+          "sandbox: #{inspect(host.sandbox.backend)} (mode: #{host.sandbox.profile.mode}, network: #{host.sandbox.profile.network?})\n",
+          "type /quit to leave; /help for commands; /cancel to stop a run; /steer TEXT to steer one\n",
+          "---"
+        ])
+
+        spawn_stdin_reader()
+
+        loop(%{
+          host: host,
+          phase: :idle,
+          pending: [],
+          input_closed?: false,
+          run: nil,
+          approval: nil
+        })
+
+      {:error, reason} ->
+        IO.puts(:stderr, "cannot start: #{Host.describe_open_error(reason)}")
+        System.halt(3)
     end
-
-    llm = await(ctx, :llm)
-    sessions = await(ctx, :sessions)
-    sandbox = await(ctx, :sandbox)
-    tools = await(ctx, :tools)
-    memory = await(ctx, :memory)
-    policy = await(ctx, :policy)
-
-    system = Presets.system_prompt(config.persona, cwd: cwd) <> skill_section(tools)
-
-    {session_id, session} =
-      case open_session(sessions, config.session || fresh_id(config.persona), system, memory, cwd) do
-        {:ok, opened} ->
-          opened
-
-        {:error, reason} ->
-          IO.puts(:stderr, "cannot open session: #{describe_open_error(reason)}")
-          System.halt(3)
-      end
-
-    IO.puts([
-      "persona: #{config.persona}\n",
-      "session: #{session_id}\n",
-      "cwd: #{cwd}\n",
-      "sandbox: #{inspect(sandbox.backend)} (mode: #{sandbox.profile.mode}, network: #{sandbox.profile.network?})\n",
-      "type /quit to leave; /help for commands; /cancel to stop a run; /steer TEXT to steer one\n",
-      "---"
-    ])
-
-    spawn_stdin_reader()
-
-    loop(%{
-      session_id: session_id,
-      session: session,
-      sessions: sessions,
-      system: system,
-      llm: llm,
-      tools: tools,
-      policy: policy,
-      persona: config.persona,
-      cwd: cwd,
-      vision?: tools.env[:vision?] != false,
-      memory: memory,
-      phase: :idle,
-      pending: [],
-      input_closed?: false,
-      run: nil,
-      approval: nil
-    })
   end
 
   @doc false
@@ -321,71 +287,6 @@ defmodule Noctilucent.CLI do
 
   defp if_set(_key, nil), do: []
   defp if_set(key, value), do: [{key, value}]
-
-  defp fresh_id(persona),
-    do: "#{persona}-" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
-
-  defp await(ctx, key) do
-    Enum.reduce_while(1..100, nil, fn _, _ ->
-      case Context.get(ctx, key) do
-        {:ok, value} -> {:halt, value}
-        :error -> {:cont, Process.sleep(10)}
-      end
-    end) || raise "#{key} was not bound in time"
-  end
-
-  defp skill_section(tools) do
-    Tools.Skill.prompt_section(tools.env)
-  end
-
-  # A fresh session is seeded with the persona's system prompt plus the
-  # recalled memory as a second system message — recalled memory is
-  # model-visible, therefore it must be logged. Resumed sessions keep their
-  # log untouched (their recall happened when they were created).
-  #
-  # A log that cannot be opened (an unsupported format, or a corrupt file
-  # that could not be moved aside) comes back as `{:error, reason}`: the REPL
-  # shows it instead of crashing — the session log is the one thing a long
-  # conversation cannot afford to take down.
-  defp open_session(sessions, id, system, memory, cwd) do
-    # `cwd` only lands in the header of a fresh log; it records the working
-    # directory the session was opened for, which is not necessarily the
-    # store process's own cwd (the CLI's `-c`).
-    with {:ok, session} <- Sessions.open(sessions, id, cwd: cwd) do
-      {:ok, _} = Session.seal_unsettled(session)
-
-      if Session.events(session) == [] do
-        {:ok, _} = Session.append(session, :"system/message", %{"content" => system})
-
-        case Memory.recall(memory) do
-          "" ->
-            :ok
-
-          recalled ->
-            {:ok, _} =
-              Session.append(session, :"system/message", %{
-                "content" => "Recalled long-term memory:\n\n" <> recalled
-              })
-        end
-      end
-
-      {:ok, {id, session}}
-    end
-  end
-
-  defp describe_open_error({:corrupt_session_log, path, line}) do
-    "session log #{path} is corrupt (line #{line}) and could not be moved aside"
-  end
-
-  defp describe_open_error({:unsupported_session_format, version}) do
-    "unsupported session log format version: #{inspect(version)}"
-  end
-
-  defp describe_open_error({:session_unreadable, path, reason}) do
-    "cannot read #{path}: #{:file.format_error(reason)}"
-  end
-
-  defp describe_open_error(other), do: inspect(other)
 
   ## Rendering (driven by seam events, not by the REPL)
 
@@ -649,7 +550,7 @@ defmodule Noctilucent.CLI do
   defp idle_input(state, ""), do: {:cont, state}
 
   defp idle_input(state, cmd) when cmd in ["/quit", "/exit"] do
-    IO.puts("bye (session: #{state.session_id})")
+    IO.puts("bye (session: #{state.host.session_id})")
     {:halt, transition(state, :eof)}
   end
 
@@ -659,19 +560,13 @@ defmodule Noctilucent.CLI do
   end
 
   defp idle_input(state, "/reset") do
-    case open_session(
-           state.sessions,
-           fresh_id(state.persona),
-           state.system,
-           state.memory,
-           state.cwd
-         ) do
-      {:ok, {id, session}} ->
-        IO.puts("[reset — switched to fresh session #{id}]")
-        {:cont, %{state | session_id: id, session: session}}
+    case Host.open_session(state.host, Host.fresh_id(state.host.persona)) do
+      {:ok, host} ->
+        IO.puts("[reset — switched to fresh session #{host.session_id}]")
+        {:cont, %{state | host: host}}
 
       {:error, reason} ->
-        IO.puts("[cannot reset: #{describe_open_error(reason)}]")
+        IO.puts("[cannot reset: #{Host.describe_open_error(reason)}]")
         {:cont, state}
     end
   end
@@ -682,7 +577,7 @@ defmodule Noctilucent.CLI do
   end
 
   defp idle_input(state, "/sessions") do
-    ids = state.sessions |> Sessions.list() |> Enum.sort()
+    ids = Host.list_sessions(state.host)
     IO.puts("[saved sessions (#{length(ids)}): #{Enum.join(ids, ", ")}]")
     {:cont, state}
   end
@@ -694,27 +589,27 @@ defmodule Noctilucent.CLI do
         {:cont, state}
 
       target ->
-        case open_session(state.sessions, target, state.system, state.memory, state.cwd) do
-          {:ok, {id, session}} ->
-            count = length(Session.messages(session))
-            IO.puts("[resumed session #{id} (#{count} model-visible messages)]")
-            {:cont, %{state | session_id: id, session: session}}
+        case Host.open_session(state.host, target) do
+          {:ok, host} ->
+            count = length(Session.messages(host.session))
+            IO.puts("[resumed session #{host.session_id} (#{count} model-visible messages)]")
+            {:cont, %{state | host: host}}
 
           {:error, reason} ->
-            IO.puts("[cannot open session #{target}: #{describe_open_error(reason)}]")
+            IO.puts("[cannot open session #{target}: #{Host.describe_open_error(reason)}]")
             {:cont, state}
         end
     end
   end
 
   defp idle_input(state, "/log") do
-    count = length(Session.messages(state.session))
-    IO.puts("[session #{state.session_id}: #{count} model-visible messages so far]")
+    count = length(Session.messages(state.host.session))
+    IO.puts("[session #{state.host.session_id}: #{count} model-visible messages so far]")
     {:cont, state}
   end
 
   defp idle_input(state, "/grants") do
-    state.policy |> Policy.leases() |> format_leases() |> IO.puts()
+    state.host |> Host.leases() |> format_leases() |> IO.puts()
     {:cont, state}
   end
 
@@ -758,17 +653,10 @@ defmodule Noctilucent.CLI do
     # No request is valid in idle, so drain it before assigning a new run id.
     drain_approval_requests()
 
-    {text, parts, notices} = build_prompt(message, state.cwd, state.vision?)
+    {text, parts, notices} = build_prompt(message, state.host.cwd, state.host.vision?)
     Enum.each(notices, &IO.puts("[#{&1}]"))
 
-    case AgentRun.start(
-           session: state.session,
-           session_id: state.session_id,
-           client: state.llm,
-           tools: state.tools,
-           prompt: text,
-           parts: parts
-         ) do
+    case Host.start_turn(state.host, text, parts) do
       {:ok, run_pid, run_id} ->
         {await_pid, await_ref} = start_await_monitor(run_pid, run_id)
         run = %{pid: run_pid, id: run_id, await_pid: await_pid, await_ref: await_ref}
@@ -859,13 +747,13 @@ defmodule Noctilucent.CLI do
     end
   end
 
-  defp revoke_leases(%{policy: nil}) do
+  defp revoke_leases(%{host: %{policy: nil}}) do
     IO.puts("[no policy is available to revoke leases]")
     :ok
   end
 
   defp revoke_leases(state) do
-    :ok = Policy.revoke_all(state.policy)
+    :ok = Host.revoke_all(state.host)
     IO.puts("[revoked all active capability leases]")
     :ok
   end
@@ -942,7 +830,7 @@ defmodule Noctilucent.CLI do
       # internal-but-tested contract while the main state uses FIFO order.
       pending: Enum.reverse(pending),
       input_closed?: eof?,
-      policy: Keyword.get(opts, :policy),
+      host: %{policy: Keyword.get(opts, :policy)},
       run: %{
         pid: run_pid,
         id: run_id,

@@ -180,8 +180,12 @@ defmodule Noctilucent.PresetsTest do
   end
 
   test "unknown personas raise", %{tmp_dir: tmp_dir} do
-    assert_raise FunctionClauseError, fn ->
+    assert_raise ArgumentError, ~r/unknown persona/, fn ->
       apply(Presets, :entries, [:unknown, [home: tmp_dir]])
+    end
+
+    assert_raise ArgumentError, ~r/unknown persona/, fn ->
+      apply(Presets, :system_prompt, [:unknown, []])
     end
   end
 
@@ -226,5 +230,68 @@ defmodule Noctilucent.PresetsTest do
     assert "shell" in env.allowed_runtimes
     assert "elixir_subprocess" in env.allowed_runtimes
     refute "elixir" in env.allowed_runtimes
+  end
+end
+
+# The config override layer is global application env, so these tests cannot
+# run concurrently with PresetsTest (or anything else resolving personas).
+defmodule Noctilucent.PresetsConfigTest do
+  use ExUnit.Case, async: false
+
+  @moduletag :tmp_dir
+
+  alias Noctilucent.Presets
+
+  setup do
+    on_exit(fn -> Application.delete_env(:noctilucent, :personas) end)
+    :ok
+  end
+
+  test "a config entry shallow-merges onto the built-in descriptor", %{tmp_dir: tmp_dir} do
+    Application.put_env(:noctilucent, :personas, personal: [model: "anthropic:claude-sonnet-4-5"])
+
+    entries = Presets.entries(:personal, home: tmp_dir)
+    llm = Enum.find(entries, &(&1.id == :llm))
+    assert Keyword.fetch!(llm.config, :model) == "anthropic:claude-sonnet-4-5"
+
+    # Untouched fields keep the built-in values.
+    tools = Enum.find(entries, &(&1.id == :tools))
+    assert PurpleChonkyWhale.Tools.TodoWrite in Keyword.fetch!(tools.config, :tools)
+
+    sandbox = Enum.find(entries, &(&1.id == :sandbox))
+    assert Keyword.fetch!(sandbox.config, :mode) == :workspace_write
+
+    # The :model option still wins over the descriptor.
+    entries = Presets.entries(:personal, home: tmp_dir, model: "deepseek:deepseek-flash")
+    llm = Enum.find(entries, &(&1.id == :llm))
+    assert Keyword.fetch!(llm.config, :model) == "deepseek:deepseek-flash"
+  end
+
+  test "a config-only persona is listed and composable", %{tmp_dir: tmp_dir} do
+    Application.put_env(:noctilucent, :personas,
+      reader: [tools: [PurpleChonkyWhale.Tools.Read], prompt: "You read things."]
+    )
+
+    assert :reader in Presets.personas()
+
+    entries = Presets.entries(:reader, home: tmp_dir)
+    tools = Enum.find(entries, &(&1.id == :tools))
+    assert Keyword.fetch!(tools.config, :tools) == [PurpleChonkyWhale.Tools.Read]
+
+    # Config-only personas fall back to the conservative defaults.
+    sandbox = Enum.find(entries, &(&1.id == :sandbox))
+    assert Keyword.fetch!(sandbox.config, :mode) == :workspace_write
+
+    sessions = Enum.find(entries, &(&1.id == :sessions))
+    assert Keyword.fetch!(sessions.config, :dir) == Path.join([tmp_dir, "sessions", "reader"])
+
+    assert Presets.system_prompt(:reader, cwd: tmp_dir) == "You read things."
+  end
+
+  test "descriptor/1 returns nil for unknown personas and carries hmr?", %{} do
+    assert Presets.descriptor(:unknown) == nil
+    assert Presets.descriptor(:coding).hmr? == true
+    assert Presets.descriptor(:personal).hmr? == false
+    assert Presets.descriptor(:tutor).hmr? == false
   end
 end

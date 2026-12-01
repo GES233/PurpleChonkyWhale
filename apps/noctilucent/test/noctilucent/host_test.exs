@@ -1,0 +1,76 @@
+defmodule Noctilucent.HostTest do
+  use ExUnit.Case, async: false
+
+  @moduletag :tmp_dir
+
+  alias Noctilucent.Host
+  alias PurpleChonkyWhale.Session
+  alias Dexterous.Context
+
+  defp start_host(tmp_dir, extra \\ []) do
+    opts =
+      [
+        persona: :personal,
+        home: Path.join(tmp_dir, "home"),
+        cwd: tmp_dir,
+        ask: fn _request -> :deny end,
+        ctx: Context.new(:"host_test_#{System.unique_integer([:positive])}")
+      ]
+      |> Keyword.merge(extra)
+
+    Host.start(opts)
+  end
+
+  test "start/1 composes all seams and opens a fresh session", %{tmp_dir: tmp_dir} do
+    assert {:ok, host} = start_host(tmp_dir)
+
+    assert host.persona == :personal
+    assert host.cwd == Path.expand(tmp_dir)
+    assert host.session_id =~ ~r/^personal-[0-9a-f]{8}$/
+    assert host.vision? == true
+    assert host.system =~ "personal agent"
+
+    for handle <- [:llm, :sessions, :sandbox, :tools, :memory, :policy] do
+      assert Map.fetch!(host, handle) != nil, "expected #{handle} to be bound"
+    end
+  end
+
+  test "a fresh session is seeded with the system prompt and recalled memory", %{
+    tmp_dir: tmp_dir
+  } do
+    memory_dir = Path.join([tmp_dir, "home", "personal", "memory"])
+    File.mkdir_p!(memory_dir)
+    File.write!(Path.join(memory_dir, "MEMORY.md"), "- likes tea\n")
+
+    assert {:ok, host} = start_host(tmp_dir)
+
+    assert [
+             %{type: :"system/message", data: %{"content" => system}},
+             %{type: :"system/message", data: %{"content" => recalled}}
+           ] = Session.events(host.session)
+
+    assert system == host.system
+    assert recalled =~ "Recalled long-term memory:"
+    assert recalled =~ "likes tea"
+  end
+
+  test "resuming an existing session does not re-seed it", %{tmp_dir: tmp_dir} do
+    assert {:ok, host} = start_host(tmp_dir)
+    event_count = length(Session.events(host.session))
+
+    assert {:ok, resumed} = Host.open_session(host, host.session_id)
+    assert resumed.session_id == host.session_id
+    assert length(Session.events(resumed.session)) == event_count
+
+    assert {:ok, other} = Host.open_session(host, "second-session")
+    assert other.session_id == "second-session"
+    assert other.session_id in Host.list_sessions(other)
+  end
+
+  test "start/1 refuses a working directory that does not exist", %{tmp_dir: tmp_dir} do
+    missing = Path.join(tmp_dir, "nope")
+
+    assert {:error, {:invalid_cwd, ^missing}} = start_host(tmp_dir, cwd: missing)
+    assert Host.describe_open_error({:invalid_cwd, missing}) =~ missing
+  end
+end
