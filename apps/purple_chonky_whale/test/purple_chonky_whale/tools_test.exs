@@ -3,7 +3,22 @@ defmodule PurpleChonkyWhale.ToolsTest do
 
   alias PurpleChonkyWhale.{Tool, Tools}
   alias PurpleChonkyWhale.Security.Grant
-  alias PurpleChonkyWhale.Tools.{Edit, Executor, Glob, Grep, MemoryDelete, MemorySave, MemoryUpdate, Read, Recompile, Skill, TodoWrite, Write}
+
+  alias PurpleChonkyWhale.Tools.{
+    Edit,
+    Executor,
+    Glob,
+    Grep,
+    MemoryDelete,
+    MemorySave,
+    MemoryUpdate,
+    Read,
+    Recompile,
+    Skill,
+    TodoWrite,
+    Write
+  }
+
   alias Dexterous.Context
 
   defmodule Echo do
@@ -273,7 +288,12 @@ defmodule PurpleChonkyWhale.ToolsTest do
     # Expired grant is rejected
     {:ok, d_exp} =
       Context.on(ctx, :"tools/pre-execute", fn call, next ->
-        expired = Grant.new(capabilities: [:unknown], expires_at: System.monotonic_time(:millisecond) - 10)
+        expired =
+          Grant.new(
+            capabilities: [:unknown],
+            expires_at: System.monotonic_time(:millisecond) - 10
+          )
+
         next.(%{call | decision: {:allow, expired}})
       end)
 

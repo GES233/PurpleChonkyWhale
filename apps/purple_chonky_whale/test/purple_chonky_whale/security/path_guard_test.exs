@@ -21,11 +21,7 @@ defmodule PurpleChonkyWhale.Security.PathGuardTest do
     on_exit(fn -> File.rm_rf(base) end)
 
     {:ok,
-     base: base,
-     workspace: workspace,
-     outside: outside,
-     sibling: sibling,
-     env: %{cwd: workspace}}
+     base: base, workspace: workspace, outside: outside, sibling: sibling, env: %{cwd: workspace}}
   end
 
   describe "workspace boundary" do

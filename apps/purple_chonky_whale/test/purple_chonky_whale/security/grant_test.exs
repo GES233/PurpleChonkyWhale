@@ -5,7 +5,9 @@ defmodule PurpleChonkyWhale.Security.GrantTest do
 
   test "allows? checks capabilities, tool scope, and monotonic expiry" do
     now = 1_000
-    grant = Grant.new([capabilities: [:fs_read, :fs_write], tools: ["read", "write"], ttl_ms: 500], now)
+
+    grant =
+      Grant.new([capabilities: [:fs_read, :fs_write], tools: ["read", "write"], ttl_ms: 500], now)
 
     assert Grant.allows?(grant, "read", [:fs_read], 1_200)
     assert Grant.allows?(grant, "write", [:fs_write], 1_499)
