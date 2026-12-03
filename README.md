@@ -10,5 +10,7 @@ An Elixir agent harness and the applications built on it.
   interaction surface).
 - `apps/nacreous` — the work agent application (multi-user, project
   progress).
+- `apps/mammatus` — episodic memory: a SQLite + FTS5 index over session
+  logs, exposed to the agent as read-only `history_*` tools.
 
 Run everything from the umbrella root: `mix test`, `mix format`.

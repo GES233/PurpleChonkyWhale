@@ -10,7 +10,15 @@ defmodule Nacreous.PresetsTest do
   test "the work preset mounts Clearance with a headless asker" do
     entries = Presets.entries(cwd: File.cwd!())
 
-    assert Enum.map(entries, & &1.id) == [:llm, :sessions, :sandbox, :tools, :memory, :policy]
+    assert Enum.map(entries, & &1.id) == [
+             :llm,
+             :sessions,
+             :sandbox,
+             :tools,
+             :memory,
+             :history,
+             :policy
+           ]
 
     policy = Enum.find(entries, &(&1.id == :policy))
 

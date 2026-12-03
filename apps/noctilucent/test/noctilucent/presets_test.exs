@@ -20,6 +20,7 @@ defmodule Noctilucent.PresetsTest do
                %Entry{id: :sandbox, component: Sandbox},
                %Entry{id: :tools, component: Tools},
                %Entry{id: :memory, component: Memory},
+               %Entry{id: :history, component: Mammatus},
                %Entry{id: :policy, component: Policy}
              ] = entries
 
@@ -276,7 +277,9 @@ defmodule Noctilucent.PresetsConfigTest do
 
     entries = Presets.entries(:reader, home: tmp_dir)
     tools = Enum.find(entries, &(&1.id == :tools))
-    assert Keyword.fetch!(tools.config, :tools) == [PurpleChonkyWhale.Tools.Read]
+
+    assert Keyword.fetch!(tools.config, :tools) ==
+             [PurpleChonkyWhale.Tools.Read] ++ Mammatus.Tools.history_tools()
 
     # Config-only personas fall back to the conservative defaults.
     sandbox = Enum.find(entries, &(&1.id == :sandbox))

@@ -58,6 +58,12 @@ defmodule Noctilucent.Presets do
       `:ask`, `:auto_allow`, `:lease_ttl_ms`, `:initial_leases`)
     * `:sandbox_opts` — extra config passed to `PurpleChonkyWhale.Sandbox`
       (e.g. `:backend`, `:mode`, `:network?`, `:backend_opts`)
+    * `:history_opts` — extra config for the `:history` component
+      (`Mammatus`), merged over the defaults (index at
+      `<home>/<persona>/history.sqlite3`, indexing the persona's own session
+      dir). Pass `:sources` to add external logs, e.g. kimi-code's
+      `~/.kimi-code/sessions` with `%{type: :kimi, dir: ...}` — when you do,
+      include the harness source too, as the merge replaces the list
 
   The skill directory chain (earlier entries win name collisions) is:
   workspace (`<cwd>/.agents/skills`, `<cwd>/.claude/skills`, `<cwd>/skills`)
@@ -230,8 +236,9 @@ defmodule Noctilucent.Presets do
   end
 
   @doc """
-  The six seam entries (`:llm`, `:sessions`, `:sandbox`, `:tools`, `:memory`,
-  `:policy`) composing `persona`. Raises `ArgumentError` for unknown personas.
+  The composition entries (`:llm`, `:sessions`, `:sandbox`, `:tools`,
+  `:memory`, `:policy` seams plus the `:history` component) composing
+  `persona`. Raises `ArgumentError` for unknown personas.
   """
   @spec entries(persona(), keyword()) :: [Entry.t()]
   def entries(persona, opts \\ []) do
@@ -243,6 +250,7 @@ defmodule Noctilucent.Presets do
     mcp_servers = Keyword.get(opts, :mcp_servers, [])
     policy_opts = Keyword.get(opts, :policy_opts, [])
     sandbox_opts = Keyword.get(opts, :sandbox_opts, [])
+    history_opts = Keyword.get(opts, :history_opts, [])
     protected = protected_dirs(home)
 
     sandbox_config =
@@ -273,7 +281,7 @@ defmodule Noctilucent.Presets do
         id: :tools,
         component: Tools,
         config: [
-          tools: descriptor.tools,
+          tools: descriptor.tools ++ Mammatus.Tools.history_tools(),
           require_grant?: true,
           require_sandbox?: true,
           sandbox: sandbox_config,
@@ -291,6 +299,20 @@ defmodule Noctilucent.Presets do
         id: :memory,
         component: Memory,
         config: [layers: memory_layers(home, persona)]
+      },
+      %Entry{
+        id: :history,
+        component: Mammatus,
+        config:
+          Keyword.merge(
+            [
+              index: Path.join([home, Atom.to_string(persona), "history.sqlite3"]),
+              sources: [
+                %{type: :harness, dir: Path.join([home, "sessions", Atom.to_string(persona)])}
+              ]
+            ],
+            history_opts
+          )
       },
       %Entry{
         id: :policy,

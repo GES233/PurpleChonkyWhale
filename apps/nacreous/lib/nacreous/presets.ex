@@ -28,7 +28,7 @@ defmodule Nacreous.Presets do
   alias DexterousLoader.Entry
   alias PurpleChonkyWhale.{LLM, Memory, Sandbox, Sessions, Tools}
 
-  @doc "The seam entries composing the work preset."
+  @doc "The seam entries (plus the `:history` component) composing the work preset."
   @spec entries(keyword()) :: [Entry.t()]
   def entries(opts \\ []) when is_list(opts) do
     home = opts |> Keyword.get(:home, default_home()) |> Path.expand()
@@ -38,6 +38,7 @@ defmodule Nacreous.Presets do
     policy_opts = Keyword.get(opts, :policy_opts, [])
     sandbox_opts = Keyword.get(opts, :sandbox_opts, [])
     mcp_servers = Keyword.get(opts, :mcp_servers, [])
+    history_opts = Keyword.get(opts, :history_opts, [])
     protected = protected_dirs(home)
 
     sandbox_config =
@@ -64,7 +65,7 @@ defmodule Nacreous.Presets do
         id: :tools,
         component: Tools,
         config: [
-          tools: tools(),
+          tools: tools() ++ Mammatus.Tools.history_tools(),
           require_grant?: true,
           require_sandbox?: true,
           sandbox: sandbox_config,
@@ -82,6 +83,18 @@ defmodule Nacreous.Presets do
         id: :memory,
         component: Memory,
         config: [layers: [{:project, Path.join(home, "memory"), writable: true}]]
+      },
+      %Entry{
+        id: :history,
+        component: Mammatus,
+        config:
+          Keyword.merge(
+            [
+              index: Path.join(home, "history.sqlite3"),
+              sources: [%{type: :harness, dir: Path.join(home, "sessions")}]
+            ],
+            history_opts
+          )
       },
       %Entry{
         id: :policy,

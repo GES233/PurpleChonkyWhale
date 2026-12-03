@@ -14,6 +14,11 @@ Apps:
   shell/AST analyzers. Depends on `purple_chonky_whale` for
   `Security.Grant` and the `:tools` seam; both agent apps depend on it. See
   [`apps/clearance/README.md`](apps/clearance/README.md).
+- `apps/mammatus` — the agent's episodic memory: an incremental SQLite + FTS5
+  index over session logs (the harness's own plus kimi-code / codex / claude),
+  exposed as four read-only `history_*` tools. A component (`provide:
+  [:history]`), not a seam; both agent presets mount it. See
+  [`apps/mammatus/AGENTS.md`](apps/mammatus/AGENTS.md).
 - `apps/noctilucent` — the personal agent application, depends on
   `purple_chonky_whale` and `clearance` via `in_umbrella: true`. Owns the
   persona presets (`Noctilucent.Presets`: coding / personal / tutor
