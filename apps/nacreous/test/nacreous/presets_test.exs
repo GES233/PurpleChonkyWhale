@@ -12,6 +12,7 @@ defmodule Nacreous.PresetsTest do
 
     assert Enum.map(entries, & &1.id) == [
              :llm,
+             :artifacts,
              :sessions,
              :sandbox,
              :tools,
@@ -20,12 +21,37 @@ defmodule Nacreous.PresetsTest do
              :policy
            ]
 
+    artifacts = Enum.find(entries, &(&1.id == :artifacts))
+    tools = Enum.find(entries, &(&1.id == :tools))
     policy = Enum.find(entries, &(&1.id == :policy))
 
+    assert artifacts.component == Nacreous.Artifacts
+    assert artifacts.config[:root] =~ "artifacts"
+
+    for tool <- Nacreous.Artifacts.Tools.all() do
+      assert tool in tools.config[:tools]
+    end
+
+    assert Presets.system_prompt(cwd: File.cwd!()) =~ "`template-import`"
     assert policy.component == Clearance.Component
     assert policy.config[:asker] == Clearance.Asker.DenyAll
     assert policy.config[:lint_tools] == ["execute"]
     assert is_function(policy.config[:lint], 2)
+  end
+
+  test "a custom artifacts root is protected from generic file writes", %{tmp_dir: dir} do
+    root = Path.join(dir, "custom-artifacts")
+
+    entries =
+      Presets.entries(home: Path.join(dir, "home"), cwd: dir, artifacts_opts: [root: root])
+
+    artifacts = Enum.find(entries, &(&1.id == :artifacts))
+    tools = Enum.find(entries, &(&1.id == :tools))
+    policy = Enum.find(entries, &(&1.id == :policy))
+
+    assert artifacts.config[:root] == root
+    assert root in tools.config[:env][:protected_dirs]
+    assert root in policy.config[:protected_dirs]
   end
 
   test "the shared lint and lease semantics apply without a terminal", %{tmp_dir: dir} do
@@ -33,9 +59,13 @@ defmodule Nacreous.PresetsTest do
     ctx = Context.new(scope)
 
     entries = Presets.entries(home: Path.join(dir, "home"), cwd: dir)
+    llm_entry = Enum.find(entries, &(&1.id == :llm))
+    artifacts_entry = Enum.find(entries, &(&1.id == :artifacts))
     tools_entry = Enum.find(entries, &(&1.id == :tools))
     policy_entry = Enum.find(entries, &(&1.id == :policy))
 
+    {:ok, _} = Context.use(ctx, PurpleChonkyWhale.LLM, llm_entry.config)
+    {:ok, _} = Context.use(ctx, Nacreous.Artifacts, artifacts_entry.config)
     {:ok, _} = Context.use(ctx, Tools, tools_entry.config)
     {:ok, _} = Context.use(ctx, Clearance.Component, policy_entry.config)
 
@@ -51,6 +81,12 @@ defmodule Nacreous.PresetsTest do
              Tools.execute(tools, "write", %{"file_path" => "out.txt", "content" => "no"})
 
     assert message =~ "requires approval (non-interactive policy)"
+
+    assert {:error, %{type: :denied}} =
+             Tools.execute(tools, "artifact_template_create", %{
+               "artifact_id" => "application",
+               "model" => %{}
+             })
 
     # 3. The analyzer is the same code Noctilucent runs: a catastrophic
     #    command is denied before execution, with no prompt involved.
@@ -69,6 +105,18 @@ defmodule Nacreous.PresetsTest do
              Tools.execute(tools, "write", %{"file_path" => "out.txt", "content" => "yes"})
 
     assert File.read!(Path.join(dir, "out.txt")) == "yes"
+
+    assert {:ok, %{"status" => "needs_review", "provenance" => %{"origin" => "llm"}}} =
+             Tools.execute(tools, "artifact_template_create", %{
+               "artifact_id" => "application",
+               "model" => %{
+                 "schema_version" => 1,
+                 "kind" => "form",
+                 "title" => "Application",
+                 "sources" => [],
+                 "nodes" => []
+               }
+             })
   end
 
   defp await(ctx, key, attempts \\ 50)

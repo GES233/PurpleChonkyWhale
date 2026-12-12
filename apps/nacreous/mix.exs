@@ -17,7 +17,7 @@ defmodule Nacreous.MixProject do
 
   def application do
     [
-      extra_applications: [:logger],
+      extra_applications: [:logger, :crypto],
       mod: {Nacreous.Application, []}
     ]
   end
@@ -26,7 +26,9 @@ defmodule Nacreous.MixProject do
     [
       {:purple_chonky_whale, in_umbrella: true},
       {:clearance, in_umbrella: true},
-      {:mammatus, in_umbrella: true}
+      {:mammatus, in_umbrella: true},
+      {:tamale, "~> 0.1.0"},
+      {:jason, "~> 1.4"}
     ]
   end
 end

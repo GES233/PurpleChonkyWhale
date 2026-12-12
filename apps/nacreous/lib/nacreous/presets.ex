@@ -22,13 +22,15 @@ defmodule Nacreous.Presets do
       `:auto_allow`, `:lease_ttl_ms`, `:initial_leases`)
     * `:sandbox_opts` — extra `PurpleChonkyWhale.Sandbox` config
     * `:mcp_servers` — MCP server declarations, passed to the `:tools` entry
+    * `:artifacts_opts` — extra `Nacreous.Artifacts` config; the default root is
+      `<home>/artifacts`
   """
 
   alias Clearance.{Asker, Component, Lint}
   alias DexterousLoader.Entry
   alias PurpleChonkyWhale.{LLM, Memory, Sandbox, Sessions, Tools}
 
-  @doc "The seam entries (plus the `:history` component) composing the work preset."
+  @doc "The seam entries plus `:artifacts` and `:history` composing the work preset."
   @spec entries(keyword()) :: [Entry.t()]
   def entries(opts \\ []) when is_list(opts) do
     home = opts |> Keyword.get(:home, default_home()) |> Path.expand()
@@ -39,7 +41,14 @@ defmodule Nacreous.Presets do
     sandbox_opts = Keyword.get(opts, :sandbox_opts, [])
     mcp_servers = Keyword.get(opts, :mcp_servers, [])
     history_opts = Keyword.get(opts, :history_opts, [])
-    protected = protected_dirs(home)
+    artifacts_opts = Keyword.get(opts, :artifacts_opts, [])
+
+    artifacts_root =
+      artifacts_opts
+      |> Keyword.get(:root, Path.join(home, "artifacts"))
+      |> Path.expand()
+
+    protected = protected_dirs(home, artifacts_root)
 
     sandbox_config =
       Keyword.merge(
@@ -56,6 +65,11 @@ defmodule Nacreous.Presets do
     [
       %Entry{id: :llm, component: LLM, config: [model: model] ++ llm_opts},
       %Entry{
+        id: :artifacts,
+        component: Nacreous.Artifacts,
+        config: Keyword.put(artifacts_opts, :root, artifacts_root)
+      },
+      %Entry{
         id: :sessions,
         component: Sessions,
         config: [dir: Path.join(home, "sessions")]
@@ -65,7 +79,7 @@ defmodule Nacreous.Presets do
         id: :tools,
         component: Tools,
         config: [
-          tools: tools() ++ Mammatus.Tools.history_tools(),
+          tools: tools() ++ Nacreous.Artifacts.Tools.all() ++ Mammatus.Tools.history_tools(),
           require_grant?: true,
           require_sandbox?: true,
           sandbox: sandbox_config,
@@ -119,6 +133,7 @@ defmodule Nacreous.Presets do
   """
   @spec system_prompt(keyword()) :: String.t()
   def system_prompt(opts \\ []) when is_list(opts) do
+    home = opts |> Keyword.get(:home, default_home()) |> Path.expand()
     cwd = Keyword.get(opts, :cwd, File.cwd!())
 
     """
@@ -128,8 +143,11 @@ defmodule Nacreous.Presets do
     explicit capability grant; nothing here prompts a human, so a denied call
     is final for this session. Use todo_write to track multi-step work, and
     memory_save/memory_update/memory_delete for facts that should outlive the
-    session. When the task is done, answer briefly without calling tools.
-    """
+    session. For image-derived forms, load template-import, then use artifact_source_import
+    and artifact_template_create. Regeneration requires the current expected_hash and explicit
+    Tamale ops. Never resolve human conflicts or claim human review. When done, answer briefly.
+    """ <>
+      Tools.Skill.prompt_section(%{skill_dirs: skill_dirs(home, cwd)})
   end
 
   @doc "The tool modules this preset grants."
@@ -157,7 +175,7 @@ defmodule Nacreous.Presets do
     end
   end
 
-  defp protected_dirs(home), do: [home]
+  defp protected_dirs(home, artifacts_root), do: Enum.uniq([home, artifacts_root])
 
   defp skill_dirs(home, cwd) do
     workspace = Enum.map([".agents/skills", ".claude/skills", "skills"], &Path.join(cwd, &1))
@@ -168,7 +186,14 @@ defmodule Nacreous.Presets do
         user_home -> [Path.join(user_home, ".agents/skills")]
       end
 
-    workspace ++ [Path.join(home, "skills")] ++ global
+    workspace ++ bundled_skills() ++ [Path.join(home, "skills")] ++ global
+  end
+
+  defp bundled_skills do
+    case :code.priv_dir(:nacreous) do
+      path when is_list(path) -> [Path.join(List.to_string(path), "skills")]
+      {:error, _} -> []
+    end
   end
 
   # Whether the model accepts image input, per the LLMDB catalog. Unknown

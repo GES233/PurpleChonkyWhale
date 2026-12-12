@@ -24,9 +24,14 @@ Apps:
   persona presets (`Noctilucent.Presets`: coding / personal / tutor
   compositions of model, session dir, tool set and skill chain), the
   interactive `Noctilucent.Policy` adapter, and the CLI.
-- `apps/nacreous` — the work agent application, same dependencies. Owns the
-  headless `:work` preset (`Nacreous.Presets`), which mounts
-  `Clearance.Component` with `Clearance.Asker.DenyAll`.
+- `apps/nacreous` — the work agent application, same umbrella dependencies plus
+  Tamale. Owns the headless `:work` preset (`Nacreous.Presets`), which mounts
+  `Clearance.Component` with `Clearance.Asker.DenyAll`, and the `:artifacts`
+  component: image-in Form/Section/Table/Cell templates, content-addressed
+  sources and revision hash chains, structured human patches transported by
+  Tamale, and review-gated Typst rendering. Its private `template-import` skill
+  lives in `apps/nacreous/priv/skills/`; human edit/resolve/review APIs are not
+  model tools, and unresolved conflicts never publish Typst output.
 
 Umbrella-level rules:
 
