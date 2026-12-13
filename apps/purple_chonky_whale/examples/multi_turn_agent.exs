@@ -1,7 +1,8 @@
 # A multi-turn headless agent: many turns against one session log, so the
 # model keeps its context (and its tool history) between prompts.
 #
-#   mix run examples/multi_turn_agent.exs -- [--cwd PATH] [--session ID] [model]
+#   # Run from the umbrella root so the root .env is picked up:
+#   mix run apps/purple_chonky_whale/examples/multi_turn_agent.exs [options] [model]
 #
 # `--cwd` changes the agent's workspace without changing the directory that
 # hosts this Mix project. Relative paths are resolved from the launch cwd.
@@ -31,7 +32,7 @@ alias Dexterous.Context
 alias DexterousLoader.Entry
 
 usage = """
-usage: mix run examples/multi_turn_agent.exs -- [options] [model]
+usage: mix run apps/purple_chonky_whale/examples/multi_turn_agent.exs [options] [model]
 
 Options:
   --cwd PATH, -c PATH        use PATH as the agent's working directory

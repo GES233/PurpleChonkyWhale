@@ -13,10 +13,12 @@ mix test               # 130 tests / 1 doctest, ~5s; runtimes are skipped when a
 mix format             # .formatter.exs covers mix.exs, config/, lib/, test/ — NOT examples/
 ```
 
-Run things without config: `mix run examples/session_demo.exs` needs no network.
+Run things from the umbrella root without config:
+`mix run apps/purple_chonky_whale/examples/session_demo.exs` needs no network.
 `examples/smoke_llm.exs`, `examples/agent.exs`, `examples/multi_turn_agent.exs`
-hit a live provider (API keys come from the gitignored `.env`, auto-loaded by
-ReqLLM; `examples/agent.exs` defaults to `deepseek:deepseek-flash`).
+hit a live provider (API keys come from the gitignored root `.env`, auto-loaded
+by ReqLLM when launched from the root; `examples/agent.exs` defaults to
+`deepseek:deepseek-flash`).
 
 ## Architecture: three seams + one driver
 

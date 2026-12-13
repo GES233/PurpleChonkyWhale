@@ -8,13 +8,16 @@
 #     mix run apps/noctilucent/examples/image_demo.exs anthropic:kimi-for-coding
 #
 # Without an image argument the script paints a deterministic test PNG
-# (three horizontal stripes: red, green, blue) into tmp and uses that.
+# (three horizontal stripes: red, green, blue) into <cwd>/tmp/ so the
+# workspace read boundary allows the read tool to open it.
 
 alias Noctilucent.Presets
 alias PurpleChonkyWhale.{AgentLoop, Session, Sessions}
 alias Dexterous.Context
 
-model = System.argv() |> List.first() || raise "usage: mix run examples/image_demo.exs MODEL [image]"
+model =
+  System.argv() |> List.first() ||
+    raise "usage: mix run apps/noctilucent/examples/image_demo.exs MODEL [image]"
 custom_image = Enum.at(System.argv(), 1)
 
 defmodule TestImage do
@@ -49,7 +52,8 @@ end
 image_path =
   case custom_image do
     nil ->
-      path = Path.join(System.tmp_dir!(), "pcw-demo-stripes.png")
+      path = Path.join([File.cwd!(), "tmp", "pcw-demo-stripes.png"])
+      File.mkdir_p!(Path.dirname(path))
       unless File.exists?(path), do: File.write!(path, TestImage.stripes_png())
       path
 

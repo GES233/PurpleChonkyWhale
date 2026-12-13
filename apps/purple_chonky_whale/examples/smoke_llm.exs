@@ -2,7 +2,8 @@
 #
 #   # PowerShell:  $env:ZENMUX_API_KEY = "sk-..."
 #   # or put ZENMUX_API_KEY=sk-... into .env (ReqLLM auto-loads it)
-#   mix run examples/smoke_llm.exs [model]
+#   # Run from the umbrella root so the root .env is picked up:
+#   mix run apps/purple_chonky_whale/examples/smoke_llm.exs [model]
 #
 # Defaults to a small zenmux model. Thinking chunks render dimmed.
 

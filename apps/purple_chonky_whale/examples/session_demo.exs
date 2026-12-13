@@ -1,5 +1,5 @@
 # Demo: the session log — append, broadcast, project, survive a restart.
-# Run from the project root:  mix run examples/session_demo.exs
+# Run from the umbrella root: mix run apps/purple_chonky_whale/examples/session_demo.exs
 #
 # No network needed; this exercises only the local log and projection.
 

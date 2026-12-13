@@ -8,10 +8,11 @@ Elixir's DSH implementation.
 
 ## Multi-turn harness
 
-Start the interactive coding harness in this repository:
+Start the interactive coding harness from the umbrella root (so the root
+`.env` is picked up):
 
 ```sh
-mix run examples/multi_turn_agent.exs
+mix run apps/purple_chonky_whale/examples/multi_turn_agent.exs
 ```
 
 Point it at another workspace with `--cwd`; the harness keeps running from
@@ -19,8 +20,8 @@ this Mix project while all relative file tools and commands use the selected
 workspace. Name the session log with `--session` to resume it later:
 
 ```sh
-mix run examples/multi_turn_agent.exs -- --cwd D:/CodeRepo/SelfAssistant/hoi
-mix run examples/multi_turn_agent.exs -- --cwd ../another-project --session refactor openai:gpt-5
+mix run apps/purple_chonky_whale/examples/multi_turn_agent.exs --cwd D:/CodeRepo/SelfAssistant/hoi
+mix run apps/purple_chonky_whale/examples/multi_turn_agent.exs --cwd ../another-project --session refactor openai:gpt-5
 ```
 
 Each line read from stdin is one turn. The conversation lives in one JSONL
@@ -45,7 +46,7 @@ harness seals any tool calls left unsettled by an interrupted run when it
 reopens a log.
 
 The model remains optional and defaults to `deepseek:deepseek-flash`. Run with
-`-- --help` for the complete command-line usage.
+`--help` for the complete command-line usage.
 
 ## Programmatic use
 

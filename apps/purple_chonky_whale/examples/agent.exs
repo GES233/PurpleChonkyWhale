@@ -1,7 +1,8 @@
 # One-shot headless agent: give it a task, watch it work, done.
 #
 #   # set DEEPSEEK_API_KEY (env or .env), then:
-#   mix run examples/agent.exs "create hello.txt containing 你好, then read it back"
+#   # Run from the umbrella root so the root .env is picked up:
+#   mix run apps/purple_chonky_whale/examples/agent.exs "create hello.txt containing 你好, then read it back"
 #
 # The agent's view of the world is the session log; the terminal rendering
 # below is driven entirely by the seam events (llm/chunk, tools/*).
@@ -11,7 +12,9 @@ alias PurpleChonkyWhale.Executor.Runtimes.Shell
 alias Dexterous.Context
 alias DexterousLoader.Entry
 
-prompt = List.first(System.argv()) || raise "usage: mix run examples/agent.exs PROMPT [model]"
+prompt =
+  List.first(System.argv()) ||
+    raise "usage: mix run apps/purple_chonky_whale/examples/agent.exs PROMPT [model]"
 model = Enum.at(System.argv(), 1) || "deepseek:deepseek-flash"
 cwd = File.cwd!()
 

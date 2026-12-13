@@ -2,7 +2,7 @@
 # over streamable HTTP, then call its search tool through the :tools seam —
 # the same path a composition's mcp_servers config takes.
 #
-#   mix run examples/mcp_kimi_docs.exs ["query"]
+#   mix run apps/purple_chonky_whale/examples/mcp_kimi_docs.exs ["query"]
 
 alias PurpleChonkyWhale.Tools
 alias Dexterous.Context
