@@ -20,3 +20,31 @@ An Elixir agent harness and the applications built on it.
   logs, exposed to the agent as read-only `history_*` tools.
 
 Run everything from the umbrella root: `mix test`, `mix format`.
+
+## Packaging `noctilucent`
+
+Build a self-contained directory release from the umbrella root:
+
+```sh
+MIX_ENV=prod mix release
+```
+
+The output is `_build/prod/rel/noctilucent`. Copy or archive that whole
+directory; the target machine does not need Elixir or Erlang, but must use a
+compatible OS/architecture (Windows also needs the Microsoft Visual C++ Runtime).
+Launch it from any directory:
+
+```bat
+rem Windows
+D:\path\to\noctilucent\noctilucent.bat -p coding -c D:\work\my-project
+```
+
+```sh
+# Unix-like systems
+/path/to/noctilucent/noctilucent -p coding -c /path/to/project
+```
+
+`--cwd` defaults to the directory where the launcher was invoked, and state
+defaults to `~/.pcw`. The root `.env` is not bundled, so set API keys in the
+process environment. The `coding` persona's `recompile` tool remains dev-only
+and is not usable from the production release.

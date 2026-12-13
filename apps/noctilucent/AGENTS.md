@@ -72,6 +72,11 @@ stays generic.
   `.env` is picked up for API keys). `--base-url` covers relays, e.g. the
   Kimi coding endpoint:
   `mix noctilucent -m anthropic:kimi-for-coding --base-url https://api.kimi.com/coding`
+- Packaging: `MIX_ENV=prod mix release` from the umbrella root builds the
+  self-contained directory release in `_build/prod/rel/noctilucent`. Its root
+  `noctilucent.bat` / `noctilucent` launchers come from `rel/overlays/`, start
+  the release applications through `eval`, and forward CLI arguments. The root
+  `.env` is not bundled, and `recompile` remains dev-only.
 - The coding persona wires `DexterousHMR` for its `recompile` tool; other
   personas don't need it.
 - State lives under `~/.pcw` by default: `sessions/<persona>/` (plus `blobs/`
