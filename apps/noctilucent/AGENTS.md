@@ -54,14 +54,15 @@ stays generic.
 - `Noctilucent.CLI` — the terminal REPL (`mix noctilucent`, see
   `lib/mix/tasks/noctilucent.ex`): a thin front end over `Noctilucent.Host`.
   Multi-turn over one session log, slash
-  commands `/quit` `/cancel` `/steer` `/reset` `/sessions` `/resume` `/log`
-  `/grants` `/revoke`, inline interactive tool approval prompts (`[y]` once,
+  commands `/quit` `/exit` `/cancel` `/steer` `/reset` `/sessions` `/resume`
+  `/log` `/grants` `/revoke` `/help`, inline interactive tool approval
+  prompts (`[y]` once,
   `[l]` 15m capability lease, `[n]` deny), and
   inline image attachments via `@path/to/img.png` (truncated trailing
   punctuation is stripped from tokens; corrupt/truncated images are skipped
   with a notice via the read tool's `valid_image_data?/2`). Rendering is
   driven by seam events (`llm/chunk`, `tools/post-execute`, `tools/todo`,
-  `memory/remember`), not by the loop.
+  `memory/remember`, `memory/update`, `memory/delete`), not by the loop.
 - `examples/image_demo.exs` — one-shot image-reading demo against a live
   provider.
 

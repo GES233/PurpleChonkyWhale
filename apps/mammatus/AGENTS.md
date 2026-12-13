@@ -96,7 +96,8 @@ four tools append to every tool list. External sources opt in via
   "row in `messages`" tracks "row indexed" exactly.
 - `bind/2` raises `ArgumentError` on arity mismatch; the store converts that
   to an error tuple. Never let model SQL crash the pipeline.
-- `tool/result` text is capped at 10k bytes in the index; the raw file
+- All message text (including `tool/result`) is capped at 10k bytes in the
+  index; the raw file
   (`sessions.file`) is the drill-down path — tools' descriptions say so.
 - Tests live in `test/mammatus/`; fixtures are inline JSONL strings (zstd
   fixtures are compressed in-test with OTP's `:zstd.compress/1`).

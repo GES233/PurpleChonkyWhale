@@ -15,17 +15,19 @@ Apps:
   `Security.Grant` and the `:tools` seam; both agent apps depend on it. See
   [`apps/clearance/README.md`](apps/clearance/README.md).
 - `apps/mammatus` — the agent's episodic memory: an incremental SQLite + FTS5
-  index over session logs (the harness's own plus kimi-code / codex / claude),
-  exposed as four read-only `history_*` tools. A component (`provide:
-  [:history]`), not a seam; both agent presets mount it. See
+  index over session logs (the harness's own plus kimi-code / codex / claude /
+  dsh / hermes), exposed as four read-only `history_*` tools. A component
+  (`provide: [:history]`), not a seam; both agent presets mount it. See
   [`apps/mammatus/AGENTS.md`](apps/mammatus/AGENTS.md).
 - `apps/cirrus` — shared LLM entry point in front of the kernel's `:llm`
   seam: resolves named model aliases / endpoint profiles (`config :cirrus,
-  :aliases`) via `Cirrus.LLM` and centralizes `LLMDB` capability lookups
-  (`vision?/1`, `capabilities/1`, `context_window/1`). Depends on
-  `purple_chonky_whale`; persona presets stay in the agent apps.
+  :aliases`) in `Cirrus` (the `Cirrus.LLM` entry delegates) and centralizes
+  `LLMDB` capability lookups (`vision?/1`, `capabilities/1`,
+  `context_window/1`). Depends on `purple_chonky_whale`; persona presets stay
+  in the agent apps. See [`apps/cirrus/README.md`](apps/cirrus/README.md).
 - `apps/noctilucent` — the personal agent application, depends on
-  `purple_chonky_whale` and `clearance` via `in_umbrella: true`. Owns the
+  `purple_chonky_whale`, `clearance`, `mammatus` and `cirrus` via
+  `in_umbrella: true`. Owns the
   persona presets (`Noctilucent.Presets`: coding / personal / tutor
   compositions of model, session dir, tool set and skill chain), the
   interactive `Noctilucent.Policy` adapter, and the CLI.
@@ -36,7 +38,8 @@ Apps:
   sources and revision hash chains, structured human patches transported by
   Tamale, and review-gated Typst rendering. Its private `template-import` skill
   lives in `apps/nacreous/priv/skills/`; human edit/resolve/review APIs are not
-  model tools, and unresolved conflicts never publish Typst output.
+  model tools, and unresolved conflicts never publish Typst output. See
+  [`apps/nacreous/AGENTS.md`](apps/nacreous/AGENTS.md).
 
 Umbrella-level rules:
 

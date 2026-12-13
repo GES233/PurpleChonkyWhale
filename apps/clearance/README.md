@@ -80,9 +80,10 @@ Or into an existing composition:
 {:ok, _disposer} = Context.on(ctx, :"tools/pre-execute", Clearance.listener(policy))
 ```
 
-`Clearance.listener/1` fills `call.decision` and calls the next listener; it
-narrows nothing itself. The kernel's pipeline stays monotonic: once a `:deny`
-is set, nothing later can turn it back into an allow.
+`Clearance.listener/1` fills `call.decision` and, on allow, calls the next
+listener; on deny it short-circuits and returns without calling further
+listeners. It narrows nothing itself. The kernel's pipeline stays monotonic:
+once a `:deny` is set, nothing later can turn it back into an allow.
 
 ## Askers
 
@@ -112,6 +113,7 @@ invalidates its late answer. The request map
 - `"elixir"` / `"elixir_subprocess"` — `Code.string_to_quoted/2` in this BEAM
 - `"powershell"` — .NET `Parser::ParseInput`
 - `"python"` — stdlib `ast.parse`
+- anything else (e.g. `"shell"`) — the regex rules directly
 
 PowerShell and Python run through lazy, read-only persistent Port workers
 (`Clearance.Lint.Ast.Worker`) supervised by `Clearance.Application`; no

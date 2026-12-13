@@ -1,7 +1,7 @@
 # AGENTS.md — working in `purple_chonky_whale`
 
 "Elixir's DSH implementation" (`README.md`), named after the 「紫色大肥鱼」 meme:
-a coding agent whose whole world is a durable session log, three pluggable
+a coding agent whose whole world is a durable session log, five pluggable
 seams, and a small set of plain-module tools. Everything below was read out of
 this tree; nothing is aspirational.
 
@@ -9,7 +9,7 @@ this tree; nothing is aspirational.
 
 ```sh
 mix compile            # deps are vendored under deps/; Dexterous apps come from a sparse checkout
-mix test               # 130 tests / 1 doctest, ~5s; runtimes are skipped when absent
+mix test               # 194 tests / 0 doctests, ~5s; runtimes are skipped when absent
 mix format             # .formatter.exs covers mix.exs, config/, lib/, test/ — NOT examples/
 ```
 
@@ -20,7 +20,7 @@ hit a live provider (API keys come from the gitignored root `.env`, auto-loaded
 by ReqLLM when launched from the root; `examples/agent.exs` defaults to
 `deepseek:deepseek-flash`).
 
-## Architecture: three seams + one driver
+## Architecture: five seams + one driver
 
 A *composition* is a Dexterous `Context` scope + `DexterousLoader.Entry`
 records. Coeffects are the seam handles; provisions are declared with
@@ -61,14 +61,15 @@ temp file).
 
 ## Module map
 
-- `PurpleChonkyWhale` — placeholder `hello/0` + doctest; `Application` starts the
-  default `AgentRunRegistry` and `AgentRunSupervisor`.
+- `PurpleChonkyWhale` — an empty namespace module; `Application` starts the
+  default `AgentRunRegistry`, `AgentRunSupervisor` and `AgentRun.Outcomes`.
 - `AgentRun` / `AgentRunSupervisor` — supervised per-execution process and its
   supervisor/registry (`:runs` when mounted as a component). `start/1`,
-  `await/2`, `cancel/2`, `steer/2`, `status/1`; every run settles at most once,
-  and terminal state is durable even though the process is `:temporary`.
-  `start/1` accepts `:parts` to attach content parts (e.g. images) to the
-  prompt's `user/message` event.
+  `await/2`, `cancel/2`, `steer/2`, `status/1`, `run_id/1`; every run settles at
+  most once, and terminal state is durable even though the process is
+  `:temporary` (`AgentRun.Outcomes` is the durable result cache). `start/1`
+  accepts `:parts` to attach content parts (e.g. images) to the prompt's
+  `user/message` event.
 - `LLM` / `LLM.Client` — component and the client consumers get. `:backend`
   defaults to `ReqLLM` and is swapped for a fake in tests.
 - `Sessions` / `Session` — store handle and the append-only JSONL log
