@@ -21,8 +21,9 @@ stays generic.
   read-only (`~/.agents/memory`) layers, sets `require_grant?: true`,
   `require_sandbox?: true`, `sandbox`, and `protected_dirs`/`allowed_runtimes`
   on `:tools`, mounts `:policy` (`Noctilucent.Policy`), and derives the
-  `:tools` env's `vision?` from the model's LLMDB input modalities (unknown
-  models fail open). Mounts the `:history` component (`Mammatus`): the
+  `:tools` env's `vision?` via `Cirrus.vision?/1` (the `:llm` entry mounts
+  `Cirrus.LLM`, so `model:` also accepts `Cirrus` aliases like `:fast`).
+  Mounts the `:history` component (`Mammatus`): the
   persona's own session dir indexed into `<home>/<persona>/history.sqlite3`,
   with the four `history_*` tools appended to every tool list;
   `:history_opts` passes through (external sources — kimi/codex/claude logs —

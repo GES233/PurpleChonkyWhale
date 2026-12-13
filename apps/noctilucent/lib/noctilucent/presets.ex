@@ -21,7 +21,8 @@ defmodule Noctilucent.Presets do
 
   Descriptor fields:
 
-    * `:model` — default ReqLLM model spec (overridden by the `:model` option)
+    * `:model` — default ReqLLM model spec or `Cirrus` alias (e.g. `:fast`),
+      overridden by the `:model` option
     * `:tools` — tool modules granted to the persona
     * `:sandbox_mode` — `:workspace_write` (default) or `:read_only`
     * `:hmr?` — whether the persona's tool set needs `DexterousHMR`
@@ -71,7 +72,7 @@ defmodule Noctilucent.Presets do
   """
 
   alias Noctilucent.Policy
-  alias PurpleChonkyWhale.{LLM, Memory, Sandbox, Sessions, Tools}
+  alias PurpleChonkyWhale.{Memory, Sandbox, Sessions, Tools}
   alias DexterousLoader.Entry
 
   @type persona :: atom()
@@ -266,7 +267,7 @@ defmodule Noctilucent.Presets do
       )
 
     [
-      %Entry{id: :llm, component: LLM, config: [model: model] ++ llm_opts},
+      %Entry{id: :llm, component: Cirrus.LLM, config: [model: model] ++ llm_opts},
       %Entry{
         id: :sessions,
         component: Sessions,
@@ -288,7 +289,7 @@ defmodule Noctilucent.Presets do
           env: %{
             cwd: cwd,
             skill_dirs: skill_dirs(home, persona, cwd),
-            vision?: vision?(model),
+            vision?: Cirrus.vision?(model),
             protected_dirs: protected,
             allowed_runtimes: PurpleChonkyWhale.Tools.Executor.default_allowed_runtimes()
           },
@@ -350,25 +351,6 @@ defmodule Noctilucent.Presets do
       home -> Path.join(home, ".pcw")
     end
   end
-
-  # Whether the model accepts image input, per the LLMDB catalog. Unknown
-  # models (or catalog entries without modality data) fail open: the provider
-  # is the final arbiter.
-  defp vision?(%LLMDB.Model{modalities: %{input: input}}) when is_list(input),
-    do: :image in input
-
-  defp vision?(%LLMDB.Model{}), do: true
-
-  defp vision?(%{modalities: %{input: input}}) when is_list(input), do: :image in input
-
-  defp vision?(model) when is_binary(model) or is_tuple(model) do
-    case LLMDB.model(model) do
-      {:ok, %LLMDB.Model{} = resolved} -> vision?(resolved)
-      _ -> true
-    end
-  end
-
-  defp vision?(_model), do: true
 
   defp memory_layers(home, persona) do
     persona_layer =

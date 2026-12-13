@@ -54,6 +54,14 @@ defmodule Nacreous.PresetsTest do
     assert root in policy.config[:protected_dirs]
   end
 
+  test "the work preset accepts Cirrus model aliases", %{tmp_dir: dir} do
+    entries = Presets.entries(home: Path.join(dir, "home"), cwd: dir, model: {:cirrus, :fast})
+    llm = Enum.find(entries, &(&1.id == :llm))
+
+    assert llm.component == Cirrus.LLM
+    assert [model: "deepseek:deepseek-flash"] = Cirrus.resolve_config(llm.config)
+  end
+
   test "the shared lint and lease semantics apply without a terminal", %{tmp_dir: dir} do
     scope = :"nacreous_presets_#{System.unique_integer([:positive])}"
     ctx = Context.new(scope)
@@ -64,7 +72,8 @@ defmodule Nacreous.PresetsTest do
     tools_entry = Enum.find(entries, &(&1.id == :tools))
     policy_entry = Enum.find(entries, &(&1.id == :policy))
 
-    {:ok, _} = Context.use(ctx, PurpleChonkyWhale.LLM, llm_entry.config)
+    assert llm_entry.component == Cirrus.LLM
+    {:ok, _} = Context.use(ctx, llm_entry.component, llm_entry.config)
     {:ok, _} = Context.use(ctx, Nacreous.Artifacts, artifacts_entry.config)
     {:ok, _} = Context.use(ctx, Tools, tools_entry.config)
     {:ok, _} = Context.use(ctx, Clearance.Component, policy_entry.config)

@@ -19,6 +19,11 @@ Apps:
   exposed as four read-only `history_*` tools. A component (`provide:
   [:history]`), not a seam; both agent presets mount it. See
   [`apps/mammatus/AGENTS.md`](apps/mammatus/AGENTS.md).
+- `apps/cirrus` — shared LLM entry point in front of the kernel's `:llm`
+  seam: resolves named model aliases / endpoint profiles (`config :cirrus,
+  :aliases`) via `Cirrus.LLM` and centralizes `LLMDB` capability lookups
+  (`vision?/1`, `capabilities/1`, `context_window/1`). Depends on
+  `purple_chonky_whale`; persona presets stay in the agent apps.
 - `apps/noctilucent` — the personal agent application, depends on
   `purple_chonky_whale` and `clearance` via `in_umbrella: true`. Owns the
   persona presets (`Noctilucent.Presets`: coding / personal / tutor

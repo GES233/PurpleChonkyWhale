@@ -13,7 +13,7 @@ defmodule Nacreous.Presets do
 
   Options for `entries/1`:
 
-    * `:model` — ReqLLM model spec (default `#{@default_model}`)
+    * `:model` — ReqLLM model spec or `Cirrus` alias, e.g. `:fast` (default `#{@default_model}`)
     * `:home` — base directory for app state (default `~/.nacreous`); session
       logs live in `<home>/sessions`, memory in `<home>/memory`
     * `:cwd` — workspace for the tools (default `File.cwd!()`)
@@ -28,7 +28,7 @@ defmodule Nacreous.Presets do
 
   alias Clearance.{Asker, Component, Lint}
   alias DexterousLoader.Entry
-  alias PurpleChonkyWhale.{LLM, Memory, Sandbox, Sessions, Tools}
+  alias PurpleChonkyWhale.{Memory, Sandbox, Sessions, Tools}
 
   @doc "The seam entries plus `:artifacts` and `:history` composing the work preset."
   @spec entries(keyword()) :: [Entry.t()]
@@ -63,7 +63,7 @@ defmodule Nacreous.Presets do
       )
 
     [
-      %Entry{id: :llm, component: LLM, config: [model: model] ++ llm_opts},
+      %Entry{id: :llm, component: Cirrus.LLM, config: [model: model] ++ llm_opts},
       %Entry{
         id: :artifacts,
         component: Nacreous.Artifacts,
@@ -86,7 +86,7 @@ defmodule Nacreous.Presets do
           env: %{
             cwd: cwd,
             skill_dirs: skill_dirs(home, cwd),
-            vision?: vision?(model),
+            vision?: Cirrus.vision?(model),
             protected_dirs: protected,
             allowed_runtimes: PurpleChonkyWhale.Tools.Executor.default_allowed_runtimes()
           },
@@ -195,22 +195,4 @@ defmodule Nacreous.Presets do
       {:error, _} -> []
     end
   end
-
-  # Whether the model accepts image input, per the LLMDB catalog. Unknown
-  # models fail open: the provider is the final arbiter.
-  defp vision?(%LLMDB.Model{modalities: %{input: input}}) when is_list(input),
-    do: :image in input
-
-  defp vision?(%LLMDB.Model{}), do: true
-
-  defp vision?(%{modalities: %{input: input}}) when is_list(input), do: :image in input
-
-  defp vision?(model) when is_binary(model) or is_tuple(model) do
-    case LLMDB.model(model) do
-      {:ok, %LLMDB.Model{} = resolved} -> vision?(resolved)
-      _ -> true
-    end
-  end
-
-  defp vision?(_model), do: true
 end

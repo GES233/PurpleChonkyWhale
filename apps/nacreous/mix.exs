@@ -27,6 +27,7 @@ defmodule Nacreous.MixProject do
       {:purple_chonky_whale, in_umbrella: true},
       {:clearance, in_umbrella: true},
       {:mammatus, in_umbrella: true},
+      {:cirrus, in_umbrella: true},
       {:tamale, "~> 0.1.0"},
       {:jason, "~> 1.4"}
     ]

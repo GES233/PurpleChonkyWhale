@@ -4,7 +4,7 @@ defmodule Noctilucent.PresetsTest do
   @moduletag :tmp_dir
 
   alias Noctilucent.{Policy, Presets}
-  alias PurpleChonkyWhale.{LLM, Memory, Sandbox, Sessions, Tools}
+  alias PurpleChonkyWhale.{Memory, Sandbox, Sessions, Tools}
   alias Dexterous.Context
   alias DexterousLoader.Entry
 
@@ -15,7 +15,7 @@ defmodule Noctilucent.PresetsTest do
       entries = Presets.entries(persona, home: tmp_dir, cwd: tmp_dir)
 
       assert [
-               %Entry{id: :llm, component: LLM},
+               %Entry{id: :llm, component: Cirrus.LLM},
                %Entry{id: :sessions, component: Sessions},
                %Entry{id: :sandbox, component: Sandbox},
                %Entry{id: :tools, component: Tools},
@@ -166,6 +166,13 @@ defmodule Noctilucent.PresetsTest do
       |> entry(:llm)
 
     assert Keyword.fetch!(custom.config, :model) == "anthropic:claude-sonnet-4-5"
+  end
+
+  test "the llm entry accepts Cirrus model aliases", %{tmp_dir: tmp_dir} do
+    llm = Presets.entries(:coding, home: tmp_dir, model: :fast) |> entry(:llm)
+
+    assert llm.component == Cirrus.LLM
+    assert [model: "deepseek:deepseek-flash"] = Cirrus.resolve_config(llm.config)
   end
 
   test "llm_opts pass through to the llm entry", %{tmp_dir: tmp_dir} do
