@@ -24,7 +24,8 @@ defmodule Cirrus.MixProject do
   defp deps do
     [
       {:purple_chonky_whale, in_umbrella: true},
-      {:llm_db, ">= 2026.11.6"}
+      {:llm_db, ">= 2026.11.6"},
+      {:req_llm, "~> 1.6"}
     ]
   end
 end

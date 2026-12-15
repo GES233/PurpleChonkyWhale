@@ -48,12 +48,15 @@ defmodule PurpleChonkyWhale.LLM do
       `:max_tokens`, `:api_key`, `:provider_options`)
     * `:backend` — internal; the module performing the calls, defaults to
       `ReqLLM`. Not part of the public configuration surface.
-    * `:context_window` — the model's context window in tokens. `Cirrus.LLM`
-      fills it from LLMDB; a direct `PurpleChonkyWhale.LLM` user may set it
+    * `:context_window` — the model's context window in tokens.
+      `Cirrus.resolve_config/1` fills it from LLMDB (the `Cirrus.LLM` entry
+      uses that path); a direct `PurpleChonkyWhale.LLM` user may set it
       explicitly. When present, a request whose estimated input exceeds the
       window minus `:context_reserve` is refused before the backend call.
     * `:max_input_tokens` — an additional explicit input-token ceiling.
       Together with `:context_window` the smaller limit wins.
+      If neither `:context_window` nor `:max_input_tokens` is set, the
+      preflight token guard is inactive and a warning is logged.
     * `:context_reserve` — response headroom in tokens (default 4096). A
       configured request `:max_tokens` raises the reserve when it is larger.
     * `:max_run_tokens` / `:max_session_tokens` — optional token budgets
@@ -68,6 +71,7 @@ defmodule PurpleChonkyWhale.LLM do
 
   alias PurpleChonkyWhale.LLM.Client
   alias Dexterous.Context
+  require Logger
 
   @meter_keys [
     :context_window,
@@ -94,6 +98,13 @@ defmodule PurpleChonkyWhale.LLM do
       max_run_tokens: Keyword.get(meter, :max_run_tokens),
       max_session_tokens: Keyword.get(meter, :max_session_tokens)
     }
+
+    if is_nil(client.context_window) and is_nil(client.max_input_tokens) do
+      Logger.warning(
+        "token budget guard is inactive for model #{inspect(client.model)}: " <>
+          "set :context_window or :max_input_tokens on the :llm entry"
+      )
+    end
 
     Context.set(ctx, :llm, client)
   end

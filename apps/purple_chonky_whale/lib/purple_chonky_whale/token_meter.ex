@@ -10,7 +10,7 @@ defmodule PurpleChonkyWhale.TokenMeter do
   deliberately conservative and is not a billing-grade tokenizer.
 
   A client can be bounded by the model's `:context_window` (filled by
-  `Cirrus.LLM` from `Cirrus.context_window/1`), an explicit
+  Cirrus from `Cirrus.context_window/1`), an explicit
   `:max_input_tokens`, or both. `:context_reserve` (default 4096) reserves
   response headroom; a configured `:max_tokens` raises the reserve when it is
   larger.
@@ -178,7 +178,10 @@ defmodule PurpleChonkyWhale.TokenMeter do
   end
 
   defp part_tokens(%{type: :file}), do: @file_tokens
-  defp part_tokens(%{type: :provider_block, data: data}), do: @message_overhead + encoded_tokens(data)
+
+  defp part_tokens(%{type: :provider_block, data: data}),
+    do: @message_overhead + encoded_tokens(data)
+
   defp part_tokens(part), do: encoded_tokens(part)
 
   defp tool_calls_tokens(nil), do: 0

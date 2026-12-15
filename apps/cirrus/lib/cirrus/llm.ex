@@ -6,9 +6,9 @@ defmodule Cirrus.LLM do
   Accepts everything `PurpleChonkyWhale.LLM` accepts, plus `:fast`,
   `{:cirrus, :fast}` or `"cirrus:fast"` in `:model`. Alias-level transport
   options (e.g. `:base_url`, `:auth_mode`) are merged underneath the entry's
-  explicit options, then normalized by the kernel component. When the entry
-  does not set `:context_window`, the resolved model's LLMDB context window
-  is filled in for the kernel's preflight token budget.
+  explicit options, then normalized by the kernel component. `Cirrus.resolve_config/1`
+  also fills `:context_window` from LLMDB when the entry does not set it, so
+  the kernel has the model's window for its preflight token budget.
 
       %DexterousLoader.Entry{
         id: :llm,
@@ -26,9 +26,6 @@ defmodule Cirrus.LLM do
 
   @impl true
   def apply(ctx, config) do
-    resolved = Cirrus.resolve_config(config)
-    model = Keyword.fetch!(resolved, :model)
-    resolved = Keyword.put_new(resolved, :context_window, Cirrus.context_window(model))
-    KernelLLM.apply(ctx, resolved)
+    KernelLLM.apply(ctx, Cirrus.resolve_config(config))
   end
 end

@@ -1,6 +1,8 @@
 defmodule PurpleChonkyWhale.LLMTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias PurpleChonkyWhale.LLM
   alias PurpleChonkyWhale.LLM.Client
   alias Dexterous.Context
@@ -81,9 +83,33 @@ defmodule PurpleChonkyWhale.LLMTest do
              opts: opts
            } = client
 
-    for key <- [:context_window, :context_reserve, :max_input_tokens, :max_run_tokens, :max_session_tokens] do
+    for key <- [
+          :context_window,
+          :context_reserve,
+          :max_input_tokens,
+          :max_run_tokens,
+          :max_session_tokens
+        ] do
       refute Keyword.has_key?(opts, key)
     end
+  end
+
+  test "warns when the budget guard has no context window or input limit", %{
+    ctx: ctx
+  } do
+    log =
+      capture_log(fn ->
+        {:ok, _} = Context.use(ctx, LLM, model: "test:model", backend: FakeBackend)
+
+        eventually(fn ->
+          case Context.get(ctx, :llm) do
+            {:ok, _client} -> true
+            :error -> nil
+          end
+        end)
+      end)
+
+    assert log =~ "token budget guard is inactive"
   end
 
   test "stream/3 runs the request through the llm/request waterfall", %{ctx: ctx, scope: scope} do

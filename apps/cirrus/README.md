@@ -35,8 +35,26 @@ config :cirrus,
 
 A reference may be a bare atom (`:fast`), `{:cirrus, :fast}` or
 `"cirrus:fast"`. Plain ReqLLM specs (`"provider:model"`, `"model@provider"`,
-`{provider, id}`, `%LLMDB.Model{}`) pass through untouched. Unknown aliases
-raise `ArgumentError` listing the known names.
+`{provider, id}`, inline model maps, option tuples, or `%LLMDB.Model{}`) pass
+through untouched. Unknown aliases raise `ArgumentError` listing the known
+names.
+
+Custom endpoints can therefore use an inline ReqLLM model directly, including
+inside an alias. Give the inline model `limits.context` (or set
+`:context_window` explicitly) if the kernel's token-budget guard should be
+active:
+
+```elixir
+config :cirrus,
+  aliases: [
+    custom: %{
+      id: "acme-chat",
+      provider: :acme,
+      base_url: "http://localhost:4000/v1",
+      limits: %{context: 32_000}
+    }
+  ]
+```
 
 ## Wiring
 
@@ -54,11 +72,12 @@ As a composition entry (what both agent presets do):
 *underneath* the entry's explicit options — and delegates to
 `PurpleChonkyWhale.LLM`. Consumers `inject: [:llm]` and receive the same
 `%PurpleChonkyWhale.LLM.Client{}` as when mounting the kernel component
-directly. If the entry does not set `:context_window`, `Cirrus.LLM` fills it
-from `Cirrus.context_window/1` for the kernel's preflight token budget.
+directly. If the entry does not set `:context_window`,
+`Cirrus.resolve_config/1` fills it from `Cirrus.context_window/1` for the
+kernel's preflight token budget.
 
 Outside a composition, `Cirrus.resolve_config/1` adapts a `:llm` config
-keyword list the same way.
+keyword list the same way, including the context-window lookup.
 
 ## Catalog lookups
 

@@ -59,7 +59,9 @@ defmodule Nacreous.PresetsTest do
     llm = Enum.find(entries, &(&1.id == :llm))
 
     assert llm.component == Cirrus.LLM
-    assert [model: "deepseek:deepseek-flash"] = Cirrus.resolve_config(llm.config)
+    resolved = Cirrus.resolve_config(llm.config)
+    assert resolved[:model] == "deepseek:deepseek-flash"
+    assert resolved[:context_window] == Cirrus.context_window("deepseek:deepseek-flash")
   end
 
   test "the shared lint and lease semantics apply without a terminal", %{tmp_dir: dir} do

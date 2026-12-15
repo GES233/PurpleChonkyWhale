@@ -172,7 +172,9 @@ defmodule Noctilucent.PresetsTest do
     llm = Presets.entries(:coding, home: tmp_dir, model: :fast) |> entry(:llm)
 
     assert llm.component == Cirrus.LLM
-    assert [model: "deepseek:deepseek-flash"] = Cirrus.resolve_config(llm.config)
+    resolved = Cirrus.resolve_config(llm.config)
+    assert resolved[:model] == "deepseek:deepseek-flash"
+    assert resolved[:context_window] == Cirrus.context_window("deepseek:deepseek-flash")
   end
 
   test "llm_opts pass through to the llm entry", %{tmp_dir: tmp_dir} do

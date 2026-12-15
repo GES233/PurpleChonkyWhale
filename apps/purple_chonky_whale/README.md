@@ -90,6 +90,9 @@ backend call. `:max_run_tokens` and `:max_session_tokens` are checked before
 each model step. Costs are shown only when the provider or ReqLLM reported
 them; unpriced calls stay visible as such.
 
+If an `:llm` entry has neither `:context_window` nor `:max_input_tokens`, the
+kernel logs a warning because the preflight token guard is inactive.
+
 ## Built-in tools
 
 Each tool is a plain module implementing `PurpleChonkyWhale.Tool`; list the ones

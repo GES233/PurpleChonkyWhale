@@ -30,7 +30,8 @@ defmodule Cirrus do
 
   A reference may be a bare atom (`:fast`), `{:cirrus, :fast}` or
   `"cirrus:fast"`. Plain ReqLLM specs (`"provider:model"`, `"model@provider"`,
-  `{provider, id}` or `%LLMDB.Model{}`) pass through untouched.
+  `{provider, id}`, inline model maps, option tuples, or `%LLMDB.Model{}`)
+  pass through untouched.
 
   ## Catalog lookups
 
@@ -38,6 +39,10 @@ defmodule Cirrus do
   supported reference. Unknown models fail open in `vision?/1` (the provider
   is the final arbiter) and return `nil` from `capabilities/1` and
   `context_window/1`.
+
+  `resolve_config/1` fills `:context_window` from `context_window/1` when the
+  config does not already set it, so both the `Cirrus.LLM` entry and direct
+  callers of `resolve_config/1` get the same kernel budget input.
   """
 
   @builtin_aliases [
@@ -49,9 +54,8 @@ defmodule Cirrus do
   @type model_ref ::
           alias_name()
           | {:cirrus, alias_name()}
-          | String.t()
           | {atom() | String.t(), String.t()}
-          | LLMDB.Model.t()
+          | ReqLLM.static_model_input()
 
   @doc "The known alias names: the built-ins plus any defined in `config :cirrus, :aliases`."
   @spec aliases() :: [alias_name()]
@@ -74,11 +78,19 @@ defmodule Cirrus do
   @doc """
   Resolve the `:model` entry of an `:llm` component config, merging any
   alias-level transport defaults underneath the config's explicit options.
+  When `:context_window` is absent, fill it from the resolved model's LLMDB
+  entry; an explicit value is never overwritten.
   """
   @spec resolve_config(keyword()) :: keyword()
   def resolve_config(config) when is_list(config) do
     {model, alias_opts} = config |> Keyword.fetch!(:model) |> resolve()
-    [model: model] ++ Keyword.merge(alias_opts, Keyword.delete(config, :model))
+
+    resolved = [model: model] ++ Keyword.merge(alias_opts, Keyword.delete(config, :model))
+
+    case context_window(model) do
+      nil -> resolved
+      window -> Keyword.put_new(resolved, :context_window, window)
+    end
   end
 
   @doc "Look up the `%LLMDB.Model{}` for a model reference."
@@ -131,21 +143,47 @@ defmodule Cirrus do
        do: LLMDB.model({provider, id})
 
   defp lookup(spec) when is_binary(spec), do: LLMDB.model(spec)
+  defp lookup(spec) when is_map(spec), do: ReqLLM.model(spec)
+  defp lookup({provider, _id, _opts} = spec) when is_atom(provider), do: ReqLLM.model(spec)
+
+  defp lookup({provider, opts} = spec) when is_atom(provider) and is_list(opts),
+    do: ReqLLM.model(spec)
+
   defp lookup(other), do: {:error, {:unsupported_model_spec, other}}
 
   defp resolve_alias(name) do
     key = to_string(name)
 
     case Map.fetch(alias_map(), key) do
-      {:ok, spec} when is_binary(spec) or is_struct(spec, LLMDB.Model) ->
+      {:ok, %LLMDB.Model{} = spec} ->
+        {spec, []}
+
+      {:ok, spec} when is_binary(spec) ->
         {spec, []}
 
       {:ok, {provider, id} = spec}
       when (is_atom(provider) or is_binary(provider)) and is_binary(id) ->
         {spec, []}
 
+      {:ok, {provider, id, opts} = spec}
+      when is_atom(provider) and is_binary(id) and is_list(opts) ->
+        {spec, []}
+
+      {:ok, {provider, opts} = spec} when is_atom(provider) and is_list(opts) ->
+        {spec, []}
+
+      {:ok, spec} when is_map(spec) ->
+        {spec, []}
+
       {:ok, opts} when is_list(opts) ->
-        {Keyword.fetch!(opts, :model), Keyword.delete(opts, :model)}
+        case Keyword.fetch(opts, :model) do
+          {:ok, model} ->
+            {model, Keyword.delete(opts, :model)}
+
+          :error ->
+            raise ArgumentError,
+                  "invalid Cirrus alias #{inspect(name)}: endpoint profiles require :model"
+        end
 
       {:ok, other} ->
         raise ArgumentError, "invalid Cirrus alias #{inspect(name)}: #{inspect(other)}"
