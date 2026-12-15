@@ -10,7 +10,7 @@ defmodule PurpleChonkyWhale.AgentLoop do
   means logged.
   """
 
-  alias PurpleChonkyWhale.{Session, ToolResult, Tools}
+  alias PurpleChonkyWhale.{Session, ToolResult, Tools, Usage}
   alias PurpleChonkyWhale.LLM.Client
   alias ReqLLM.Message.ReasoningDetails
   alias ReqLLM.Provider.ChunkAccumulator
@@ -189,12 +189,66 @@ defmodule PurpleChonkyWhale.AgentLoop do
             maybe_put_run_id(%{"n" => n}, loop_ctx.run_id)
           )
 
-        with {:ok, response} <-
+        with :ok <- check_token_budgets(client, session, loop_ctx.run_id),
+             {:ok, response} <-
                Client.stream(client, Session.messages(session), tools: loop_ctx.tool_specs),
              {:ok, classified} <- consume_stream(response, loop_ctx) do
+          record_usage(session, classified.usage, loop_ctx, n)
           settle(classified, client, session, tools, max_steps, n, loop_ctx)
         end
     end
+  end
+
+  defp check_token_budgets(
+         %Client{max_run_tokens: nil, max_session_tokens: nil},
+         _session,
+         _run_id
+       ),
+       do: :ok
+
+  defp check_token_budgets(%Client{} = client, session, run_id) do
+    with :ok <- check_run_budget(client.max_run_tokens, session, run_id),
+         :ok <- check_session_budget(client.max_session_tokens, session) do
+      :ok
+    end
+  end
+
+  defp check_run_budget(nil, _session, _run_id), do: :ok
+
+  defp check_run_budget(limit, session, run_id),
+    do: check_token_budget(:run, limit, run_usage(session, run_id))
+
+  defp check_session_budget(nil, _session), do: :ok
+
+  defp check_session_budget(limit, session),
+    do: check_token_budget(:session, limit, Usage.for_session(session))
+
+  defp run_usage(session, nil), do: Usage.for_current_turn(session)
+  defp run_usage(session, run_id), do: Usage.for_run(session, run_id)
+
+  defp check_token_budget(scope, limit, %{total_tokens: used})
+       when is_integer(limit) and limit >= 0 do
+    if used >= limit do
+      {:error,
+       %{
+         type: :token_budget_exceeded,
+         message: "#{scope} token budget exceeded: #{used} used, limit #{limit}",
+         scope: scope,
+         used_tokens: used,
+         limit_tokens: limit
+       }}
+    else
+      :ok
+    end
+  end
+
+  defp check_token_budget(_scope, _limit, _usage), do: :ok
+
+  defp record_usage(_session, nil, _loop_ctx, _step), do: :ok
+
+  defp record_usage(session, usage, loop_ctx, step) do
+    _ = Usage.append(session, loop_ctx.run_id, step, usage)
+    :ok
   end
 
   defp settle(%{type: :final_answer} = result, _client, session, _tools, _max, _n, loop_ctx) do
@@ -219,6 +273,7 @@ defmodule PurpleChonkyWhale.AgentLoop do
       case collect_chunks(stream, response, loop_ctx) do
         {:ok, chunks} ->
           acc = ChunkAccumulator.reduce(ChunkAccumulator.new(), chunks)
+          usage = response_usage(response) || ChunkAccumulator.finalize_usage(acc)
 
           text = ChunkAccumulator.finalize_text(acc)
           thinking = ChunkAccumulator.finalize_thinking(acc)
@@ -242,7 +297,8 @@ defmodule PurpleChonkyWhale.AgentLoop do
              text: text,
              thinking: thinking,
              reasoning_details: reasoning_details,
-             tool_calls: tool_calls
+             tool_calls: tool_calls,
+             usage: usage
            }}
 
         {:error, _} = error ->
@@ -320,6 +376,14 @@ defmodule PurpleChonkyWhale.AgentLoop do
     :ok
   catch
     _, _ -> :ok
+  end
+
+  defp response_usage(%StreamResponse{metadata_handle: nil}), do: nil
+
+  defp response_usage(response) do
+    ReqLLM.StreamResponse.usage(response)
+  catch
+    _, _ -> nil
   end
 
   defp extract_reasoning_details(acc, chunks, model) do

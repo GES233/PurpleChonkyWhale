@@ -48,6 +48,44 @@ defmodule PurpleChonkyWhale.LLMTest do
     assert opts == [temperature: 0.5]
   end
 
+  test "extracts context and token budget settings from transport opts", %{
+    ctx: ctx,
+    scope: scope
+  } do
+    {:ok, _} =
+      Context.use(ctx, LLM,
+        model: "test:model",
+        backend: FakeBackend,
+        context_window: 1_000,
+        context_reserve: 100,
+        max_input_tokens: 600,
+        max_run_tokens: 500,
+        max_session_tokens: 900
+      )
+
+    client =
+      eventually(fn ->
+        case Context.get(ctx, :llm) do
+          {:ok, client} -> client
+          :error -> nil
+        end
+      end)
+
+    assert %Client{
+             scope: ^scope,
+             context_window: 1_000,
+             context_reserve: 100,
+             max_input_tokens: 600,
+             max_run_tokens: 500,
+             max_session_tokens: 900,
+             opts: opts
+           } = client
+
+    for key <- [:context_window, :context_reserve, :max_input_tokens, :max_run_tokens, :max_session_tokens] do
+      refute Keyword.has_key?(opts, key)
+    end
+  end
+
   test "stream/3 runs the request through the llm/request waterfall", %{ctx: ctx, scope: scope} do
     {:ok, _} =
       Context.on(ctx, :"llm/request", fn request, next ->

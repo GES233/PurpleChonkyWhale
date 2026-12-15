@@ -9,7 +9,7 @@ this tree; nothing is aspirational.
 
 ```sh
 mix compile            # deps are vendored under deps/; Dexterous apps come from a sparse checkout
-mix test               # 194 tests / 0 doctests, ~5s; runtimes are skipped when absent
+mix test               # 207 tests / 0 doctests, ~5s; runtimes are skipped when absent
 mix format             # .formatter.exs covers mix.exs, config/, lib/, test/ — NOT examples/
 ```
 
@@ -29,7 +29,7 @@ is given per entry, e.g. in `examples/agent.exs`.
 
 | Seam | Provider (component) | Provision | Events |
 | --- | --- | --- | --- |
-| `:llm` | `PurpleChonkyWhale.LLM` (config `:model` required; other keys pass through to ReqLLM) | `%LLM.Client{}` | `llm/request` (waterfall), `llm/chunk`, `llm/usage` (emits) |
+| `:llm` | `PurpleChonkyWhale.LLM` (config `:model` required; other keys pass through to ReqLLM except the budget keys below) | `%LLM.Client{}` | `llm/request` (waterfall), `llm/chunk`, `llm/usage` (emits) |
 | `:sessions` | `PurpleChonkyWhale.Sessions` (config `:dir` required) | `%Sessions{}` | `session/event` (emit, per append) |
 | `:tools` | `PurpleChonkyWhale.Tools` (config `:tools`, `:env`, `:mcp_servers`, `:require_grant?`, `:require_sandbox?`, `:sandbox`) | `%Tools{}` registry | `tools/pre-execute` (monotonic waterfall over `%{name:, arguments:, capabilities:, decision:}`), `tools/post-execute` (emit) |
 | `:memory` | `PurpleChonkyWhale.Memory` (config `:layers`) | `%Memory{}` | `memory/recall`, `memory/remember` (emits) |
@@ -72,6 +72,16 @@ temp file).
   `user/message` event.
 - `LLM` / `LLM.Client` — component and the client consumers get. `:backend`
   defaults to `ReqLLM` and is swapped for a fake in tests.
+- `TokenMeter` — conservative preflight estimates for messages and tool
+  definitions. `LLM.Client` checks them after the `llm/request` waterfall and
+  before the backend call; `:context_window` (filled by `Cirrus.LLM` from
+  `Cirrus.context_window/1`), `:max_input_tokens`, and `:context_reserve`
+  bound the input. `:max_run_tokens` / `:max_session_tokens` are enforced by
+  `AgentLoop` before each model step.
+- `Usage` — provider-usage accounting over the durable log. A settled model
+  step appends a non-model-visible `:"llm/usage"` event; `Usage.for_session/1`
+  and `Usage.for_run/2` sum tokens and reported `total_cost`, keeping
+  unpriced calls visible.
 - `Sessions` / `Session` — store handle and the append-only JSONL log
   (`GenServer`). V1 files have a physical header followed by events with
   `seq`/`id`/`parent_id`/`at`; headerless v0 files retain their disk shape.
@@ -192,6 +202,10 @@ temp file).
 - **Model-visible means logged.** The only projection is `Session.messages/1`;
   markers (`turn/start`, `step/start`, …) and unknown event types are durable
   but skipped. Event payloads use **string** keys in `data`.
+- **Budgets refuse before the next call.** A request over the estimated
+  context budget fails in `LLM.Client`; run/session token budgets fail before
+  the next step in `AgentLoop`. Provider usage is recorded after a settled
+  step, so an in-flight call may overshoot by its output.
 - **Tool batches are provider-safe.** Each declared call has at most one result
   per batch; results project in assistant call order, deferred user/assistant
   input follows the complete batch, and projecting an unsettled batch raises

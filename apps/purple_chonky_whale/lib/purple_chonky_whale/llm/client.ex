@@ -20,11 +20,29 @@ defmodule PurpleChonkyWhale.LLM.Client do
   The `:backend` module performs the actual call; it must expose
   `stream_text/3` and `generate_text/3` with ReqLLM's signatures. It defaults
   to `ReqLLM` itself and is replaced by a fake in tests.
+
+  A request whose estimated input exceeds the client's context budget is
+  refused before the backend call (see `PurpleChonkyWhale.TokenMeter`). The
+  agent loop persists settled usage as non-model-visible `:"llm/usage"` session
+  events for the ledger in `PurpleChonkyWhale.Usage`.
   """
 
   alias Dexterous.Context
+  alias PurpleChonkyWhale.TokenMeter
 
-  defstruct [:scope, :model, :session_id, :run_id, opts: [], backend: ReqLLM]
+  defstruct [
+    :scope,
+    :model,
+    :session_id,
+    :run_id,
+    :context_window,
+    :max_input_tokens,
+    :max_run_tokens,
+    :max_session_tokens,
+    context_reserve: 4096,
+    opts: [],
+    backend: ReqLLM
+  ]
 
   @typedoc "A configured LLM client, the value bound to the `:llm` coeffect."
   @type t :: %__MODULE__{
@@ -32,6 +50,11 @@ defmodule PurpleChonkyWhale.LLM.Client do
           model: term(),
           session_id: term(),
           run_id: String.t() | nil,
+          context_window: pos_integer() | nil,
+          max_input_tokens: non_neg_integer() | nil,
+          context_reserve: non_neg_integer() | nil,
+          max_run_tokens: non_neg_integer() | nil,
+          max_session_tokens: non_neg_integer() | nil,
           opts: keyword(),
           backend: module()
         }
@@ -73,7 +96,8 @@ defmodule PurpleChonkyWhale.LLM.Client do
     {client, backend_opts} = split_context_opts(client, opts)
     request = request(client, messages, backend_opts)
 
-    with {:ok, response} <-
+    with :ok <- TokenMeter.check(client, request.context, request.opts[:tools] || []),
+         {:ok, response} <-
            client.backend.stream_text(request.model, request.context, request.opts) do
       {:ok, tap_stream(client, response)}
     end
@@ -90,7 +114,8 @@ defmodule PurpleChonkyWhale.LLM.Client do
     {client, backend_opts} = split_context_opts(client, opts)
     request = request(client, messages, backend_opts)
 
-    with {:ok, response} <-
+    with :ok <- TokenMeter.check(client, request.context, request.opts[:tools] || []),
+         {:ok, response} <-
            client.backend.generate_text(request.model, request.context, request.opts) do
       emit_usage(client, Map.get(response, :usage))
       {:ok, response}

@@ -24,7 +24,7 @@ defmodule Noctilucent.CLI do
     * `--help, -h`
 
   Slash commands while chatting: `/quit` `/cancel` `/steer TEXT` `/reset`
-  `/sessions` `/resume ID` `/log` `/grants` `/revoke`.
+  `/sessions` `/resume ID` `/log` `/usage` `/grants` `/revoke`.
 
   Terminal output is owned by the REPL process. The stdin reader only forwards
   lines, and seam listeners only forward render events. One event dispatcher
@@ -59,7 +59,7 @@ defmodule Noctilucent.CLI do
   """
 
   alias Noctilucent.{Host, Presets}
-  alias PurpleChonkyWhale.{AgentRun, Security.Grant, Session}
+  alias PurpleChonkyWhale.{AgentRun, Security.Grant, Session, Usage}
   alias Dexterous.Context
 
   @switches [
@@ -81,6 +81,7 @@ defmodule Noctilucent.CLI do
     {"/sessions", "list saved session ids"},
     {"/resume ID", "switch to (or open) session ID"},
     {"/log", "print the model-visible message count"},
+    {"/usage", "show token and cost totals for this session"},
     {"/grants", "list active capability leases"},
     {"/revoke", "revoke all active capability leases"},
     {"/help", "show the commands and options"}
@@ -193,7 +194,7 @@ defmodule Noctilucent.CLI do
           "session: #{host.session_id}\n",
           "cwd: #{host.cwd}\n",
           "sandbox: #{inspect(host.sandbox.backend)} (mode: #{host.sandbox.profile.mode}, network: #{host.sandbox.profile.network?})\n",
-          "type /quit to leave; /help for commands; /cancel to stop a run; /steer TEXT to steer one\n",
+          "type /quit to leave; /help for commands; /cancel to stop a run; /steer TEXT to steer one; /usage for token totals\n",
           "---"
         ])
 
@@ -608,6 +609,12 @@ defmodule Noctilucent.CLI do
     {:cont, state}
   end
 
+  defp idle_input(state, "/usage") do
+    usage = Usage.for_session(state.host.session)
+    IO.puts(format_usage(usage, state.host.llm))
+    {:cont, state}
+  end
+
   defp idle_input(state, "/grants") do
     state.host |> Host.leases() |> format_leases() |> IO.puts()
     {:cont, state}
@@ -848,6 +855,11 @@ defmodule Noctilucent.CLI do
     case outcome do
       {:ok, _text} -> IO.puts("\n== turn complete (#{run_id}) ==")
       {:error, {:cancelled, reason}} -> IO.puts("\n== turn cancelled: #{inspect(reason)} ==")
+
+      {:error, %{type: type, message: message}}
+      when type in [:context_budget_exceeded, :token_budget_exceeded] and is_binary(message) ->
+        IO.puts("\n== turn failed: #{message} ==")
+
       {:error, error} -> IO.puts("\n== turn failed: #{inspect(error)} ==")
     end
   end
@@ -943,4 +955,37 @@ defmodule Noctilucent.CLI do
 
     Enum.join(["[active leases (#{length(leases)})]" | lines], "\n")
   end
+
+  @doc false
+  def format_usage(usage, client \\ nil)
+
+  def format_usage(%{calls: 0}, client) do
+    "[usage: no completed LLM calls recorded#{context_window_suffix(client)}]"
+  end
+
+  def format_usage(usage, client) do
+    "[usage: #{usage.calls} calls, input #{usage.input_tokens}, output #{usage.output_tokens}, " <>
+      "cache read #{usage.cache_read_tokens}, total #{usage.total_tokens}, " <>
+      "cost #{cost_label(usage)}#{context_window_suffix(client)}]"
+  end
+
+  defp cost_label(%{calls: calls, priced_calls: 0, unpriced_calls: unpriced})
+       when calls == unpriced and calls > 0,
+       do: "unavailable"
+
+  defp cost_label(%{total_cost: cost, unpriced_calls: 0}),
+    do: "$" <> format_cost(cost)
+
+  defp cost_label(%{total_cost: cost, unpriced_calls: unpriced}),
+    do: "$" <> format_cost(cost) <> " + #{unpriced} unpriced"
+
+  defp context_window_suffix(%{context_window: window}) when is_integer(window),
+    do: ", context window #{window}"
+
+  defp context_window_suffix(_client), do: ""
+
+  defp format_cost(cost) when is_number(cost),
+    do: :erlang.float_to_binary(cost * 1.0, decimals: 6)
+
+  defp format_cost(_cost), do: "0.000000"
 end

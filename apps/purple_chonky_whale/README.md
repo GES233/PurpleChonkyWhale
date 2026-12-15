@@ -58,6 +58,38 @@ the rest. The driver underneath is `PurpleChonkyWhale.AgentLoop.run/4`, which
 takes the client, session, tools, and options such as `:max_steps`,
 `:tool_concurrency` and `:should_cancel?`.
 
+## Token budgets and usage
+
+Every completed model step logs the provider's usage as a non-model-visible
+`:"llm/usage"` event. `PurpleChonkyWhale.Usage.for_session/1` and
+`Usage.for_run/2` sum tokens and reported cost; `PurpleChonkyWhale.TokenMeter`
+estimates the next request conservatively.
+
+The `:llm` entry accepts the following budget keys (the kernel consumes them
+and does not pass them to ReqLLM):
+
+```elixir
+%DexterousLoader.Entry{
+  id: :llm,
+  component: PurpleChonkyWhale.LLM,
+  config: [
+    model: "deepseek:deepseek-flash",
+    context_window: 1_048_576,
+    context_reserve: 8_192,
+    max_run_tokens: 200_000,
+    max_session_tokens: 1_000_000
+  ]
+}
+```
+
+`:context_window` sets the model window (the `Cirrus.LLM` entry fills it from
+LLMDB automatically); `:max_input_tokens` is an additional explicit input
+ceiling; `:context_reserve` is response headroom (default 4,096, raised by
+`:max_tokens` when larger). Requests that do not fit are refused before the
+backend call. `:max_run_tokens` and `:max_session_tokens` are checked before
+each model step. Costs are shown only when the provider or ReqLLM reported
+them; unpriced calls stay visible as such.
+
 ## Built-in tools
 
 Each tool is a plain module implementing `PurpleChonkyWhale.Tool`; list the ones

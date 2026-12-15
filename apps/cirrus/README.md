@@ -54,7 +54,8 @@ As a composition entry (what both agent presets do):
 *underneath* the entry's explicit options — and delegates to
 `PurpleChonkyWhale.LLM`. Consumers `inject: [:llm]` and receive the same
 `%PurpleChonkyWhale.LLM.Client{}` as when mounting the kernel component
-directly.
+directly. If the entry does not set `:context_window`, `Cirrus.LLM` fills it
+from `Cirrus.context_window/1` for the kernel's preflight token budget.
 
 Outside a composition, `Cirrus.resolve_config/1` adapts a `:llm` config
 keyword list the same way.

@@ -1,7 +1,7 @@
 defmodule PurpleChonkyWhale.AgentLoopTest do
   use ExUnit.Case, async: false
 
-  alias PurpleChonkyWhale.{AgentLoop, Session, Sessions, Tools}
+  alias PurpleChonkyWhale.{AgentLoop, Session, Sessions, Tools, Usage}
   alias PurpleChonkyWhale.LLM.Client
   alias PurpleChonkyWhale.Tools.{Read, Write}
   alias Dexterous.Context
@@ -37,6 +37,18 @@ defmodule PurpleChonkyWhale.AgentLoopTest do
         end)
 
       stream(chunks ++ [ReqLLM.StreamChunk.meta(%{finish_reason: "tool_use"})])
+    end
+
+    defp to_stream_response({:text_with_usage, text, usage}) do
+      {:text, text}
+      |> to_stream_response()
+      |> with_usage(usage)
+    end
+
+    defp to_stream_response({:tool_calls_with_usage, calls, usage}) do
+      {:tool_calls, calls}
+      |> to_stream_response()
+      |> with_usage(usage)
     end
 
     defp to_stream_response({:thinking_tool_calls, thinking, signature, calls}) do
@@ -77,6 +89,13 @@ defmodule PurpleChonkyWhale.AgentLoopTest do
         model: "scripted",
         context: ReqLLM.Context.new()
       }
+    end
+
+    defp with_usage(%ReqLLM.StreamResponse{} = response, usage) do
+      {:ok, handle} =
+        ReqLLM.StreamResponse.MetadataHandle.start_link(fn -> %{usage: usage} end)
+
+      %{response | metadata_handle: handle}
     end
   end
 
@@ -355,6 +374,123 @@ defmodule PurpleChonkyWhale.AgentLoopTest do
 
     types = session |> Session.events() |> Enum.map(& &1.type)
     assert List.last(types) == :"turn/end"
+  end
+
+  test "records provider usage as a non-model-visible session event", %{
+    ctx: ctx,
+    dir: dir,
+    script: script,
+    client: client
+  } do
+    session = open_session(%{dir: dir, scope: ctx.scope}, :s_usage)
+
+    script(script, [
+      {:text_with_usage, "done",
+       %{input_tokens: 10, output_tokens: 4, total_cost: 0.001}}
+    ])
+
+    assert {:ok, "done"} =
+             AgentLoop.run(
+               client,
+               session,
+               %Tools{tools: %{}, env: %{}, scope: client.scope},
+               run_id: "run_usage"
+             )
+
+    usage_events =
+      session
+      |> Session.events()
+      |> Enum.filter(&(&1.type == :"llm/usage"))
+
+    assert [
+             %{
+               data: %{
+                 "runId" => "run_usage",
+                 "step" => 0,
+                 "usage" => %{"input_tokens" => 10, "output_tokens" => 4, "total_tokens" => 14}
+               }
+             }
+           ] = usage_events
+
+    assert Usage.for_session(session).total_tokens == 14
+    assert Usage.for_session(session).total_cost == 0.001
+    assert Enum.map(Session.messages(session), & &1.role) == [:user, :assistant]
+  end
+
+  test "refuses a request over the estimated context budget before calling the backend", %{
+    ctx: ctx,
+    dir: dir,
+    script: script,
+    client: client
+  } do
+    session = open_session(%{dir: dir, scope: ctx.scope}, :s_budget)
+    script(script, [{:text, "should not run"}])
+
+    client = %{client | context_window: 1, context_reserve: 0}
+
+    assert {:error, %{type: :context_budget_exceeded}} =
+             AgentLoop.run(
+               client,
+               session,
+               %Tools{tools: %{}, env: %{}, scope: client.scope}
+             )
+
+    assert Agent.get(script, & &1) == [{:text, "should not run"}]
+    refute Enum.any?(Session.events(session), &(&1.type == :"assistant/message"))
+    assert List.last(Session.events(session)).type == :"turn/end"
+  end
+
+  test "stops before the next step once a run exceeds its token budget", %{
+    ctx: ctx,
+    dir: dir,
+    script: script,
+    client: client
+  } do
+    tools = await(ctx, :tools)
+    session = open_session(%{dir: dir, scope: ctx.scope}, :s_run_budget)
+
+    script(script, [
+      {:tool_calls_with_usage,
+       [%{id: "c1", name: "write", arguments: %{"file_path" => "out.txt", "content" => "hi"}}],
+       %{input_tokens: 10, output_tokens: 2, total_tokens: 12}},
+      {:text, "should not run"}
+    ])
+
+    client = %{client | max_run_tokens: 12}
+
+    assert {:error, %{type: :token_budget_exceeded, scope: :run}} =
+             AgentLoop.run(client, session, tools)
+
+    assert Agent.get(script, & &1) == [{:text, "should not run"}]
+  end
+
+  test "uses prior usage events for the session token budget", %{
+    ctx: ctx,
+    dir: dir,
+    script: script,
+    client: client
+  } do
+    session = open_session(%{dir: dir, scope: ctx.scope}, :s_session_budget)
+    script(script, [{:text, "should not run"}])
+
+    {:ok, _} =
+      Usage.append(session, "previous_run", 0, %{
+        input_tokens: 10,
+        output_tokens: 10,
+        total_tokens: 20
+      })
+
+    client = %{client | max_session_tokens: 20}
+
+    assert {:error, %{type: :token_budget_exceeded, scope: :session}} =
+             AgentLoop.run(
+               client,
+               session,
+               %Tools{tools: %{}, env: %{}, scope: client.scope},
+               run_id: "next_run"
+             )
+
+    assert Agent.get(script, & &1) == [{:text, "should not run"}]
   end
 
   defp client_from(ctx, script) do

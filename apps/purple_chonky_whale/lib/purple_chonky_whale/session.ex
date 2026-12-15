@@ -40,6 +40,7 @@ defmodule PurpleChonkyWhale.Session do
 
   Turn/step markers (`:"turn/start"`, `:"step/start"`, …), run lifecycle events
   (`:"run/start"`, `:"run/completed"`, `:"run/failed"`, `:"run/cancelled"`),
+  provider usage records (`:"llm/usage"`, summed by `PurpleChonkyWhale.Usage`),
   and any other type are durable facts but not model-visible. Every append is
   broadcast on the scope's event bus as `:"session/event"` with
   `%{session: id, event: event}`.

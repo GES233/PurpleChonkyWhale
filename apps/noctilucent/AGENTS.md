@@ -55,7 +55,7 @@ stays generic.
   `lib/mix/tasks/noctilucent.ex`): a thin front end over `Noctilucent.Host`.
   Multi-turn over one session log, slash
   commands `/quit` `/exit` `/cancel` `/steer` `/reset` `/sessions` `/resume`
-  `/log` `/grants` `/revoke` `/help`, inline interactive tool approval
+  `/log` `/usage` `/grants` `/revoke` `/help`, inline interactive tool approval
   prompts (`[y]` once,
   `[l]` 15m capability lease, `[n]` deny), and
   inline image attachments via `@path/to/img.png` (truncated trailing

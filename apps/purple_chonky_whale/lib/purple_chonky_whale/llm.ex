@@ -48,6 +48,16 @@ defmodule PurpleChonkyWhale.LLM do
       `:max_tokens`, `:api_key`, `:provider_options`)
     * `:backend` — internal; the module performing the calls, defaults to
       `ReqLLM`. Not part of the public configuration surface.
+    * `:context_window` — the model's context window in tokens. `Cirrus.LLM`
+      fills it from LLMDB; a direct `PurpleChonkyWhale.LLM` user may set it
+      explicitly. When present, a request whose estimated input exceeds the
+      window minus `:context_reserve` is refused before the backend call.
+    * `:max_input_tokens` — an additional explicit input-token ceiling.
+      Together with `:context_window` the smaller limit wins.
+    * `:context_reserve` — response headroom in tokens (default 4096). A
+      configured request `:max_tokens` raises the reserve when it is larger.
+    * `:max_run_tokens` / `:max_session_tokens` — optional token budgets
+      enforced by the agent loop before each model step.
 
   Consumers `inject: [:llm]` and call `Client.stream/3` or
   `Client.generate/3`; every call publishes the seam's events (see
@@ -59,15 +69,30 @@ defmodule PurpleChonkyWhale.LLM do
   alias PurpleChonkyWhale.LLM.Client
   alias Dexterous.Context
 
+  @meter_keys [
+    :context_window,
+    :max_input_tokens,
+    :context_reserve,
+    :max_run_tokens,
+    :max_session_tokens
+  ]
+
   @impl true
   def apply(ctx, config) do
+    meter = Keyword.take(config, @meter_keys)
+    config = Keyword.drop(config, @meter_keys)
     {model, opts} = normalize_config(config)
 
     client = %Client{
       scope: ctx.scope,
       model: model,
       opts: opts,
-      backend: Keyword.get(config, :backend, ReqLLM)
+      backend: Keyword.get(config, :backend, ReqLLM),
+      context_window: Keyword.get(meter, :context_window),
+      max_input_tokens: Keyword.get(meter, :max_input_tokens),
+      context_reserve: Keyword.get(meter, :context_reserve, 4096),
+      max_run_tokens: Keyword.get(meter, :max_run_tokens),
+      max_session_tokens: Keyword.get(meter, :max_session_tokens)
     }
 
     Context.set(ctx, :llm, client)

@@ -142,6 +142,51 @@ defmodule Noctilucent.CLITest do
     end
   end
 
+  describe "usage formatting" do
+    test "format_usage/1 renders token totals and cost" do
+      usage = %{
+        calls: 2,
+        input_tokens: 30,
+        output_tokens: 10,
+        cache_read_tokens: 5,
+        total_tokens: 45,
+        total_cost: 0.0015,
+        priced_calls: 2,
+        unpriced_calls: 0
+      }
+
+      rendered = CLI.format_usage(usage, %{context_window: 128_000})
+
+      assert rendered =~ "[usage: 2 calls"
+      assert rendered =~ "input 30"
+      assert rendered =~ "output 10"
+      assert rendered =~ "total 45"
+      assert rendered =~ "cost $0.001500"
+      assert rendered =~ "context window 128000"
+    end
+
+    test "format_usage/1 reports unpriced calls instead of treating them as free" do
+      usage = %{
+        calls: 2,
+        input_tokens: 30,
+        output_tokens: 10,
+        cache_read_tokens: 0,
+        total_tokens: 40,
+        total_cost: 0.0015,
+        priced_calls: 1,
+        unpriced_calls: 1
+      }
+
+      rendered = CLI.format_usage(usage)
+
+      assert rendered =~ "cost $0.001500 + 1 unpriced"
+    end
+
+    test "format_usage/1 handles an empty ledger" do
+      assert CLI.format_usage(%{calls: 0}) == "[usage: no completed LLM calls recorded]"
+    end
+  end
+
   describe "phase transitions" do
     test "run, approval, cancellation, and EOF use explicit legal transitions" do
       idle = %{phase: :idle}
@@ -378,6 +423,23 @@ defmodule Noctilucent.CLITest do
       assert_received {:approval_reply, ^approval_ref, :deny}
       assert output =~ "== turn failed: {:await_task_down, :killed} =="
       refute output =~ "\n> "
+    end
+
+    test "budget failures render their message instead of an inspected map" do
+      error = %{
+        type: :context_budget_exceeded,
+        message: "context budget exceeded: estimated 10 input tokens, limit 5"
+      }
+
+      send(self(), {:run_finished, "run-budget", {:error, error}})
+
+      output =
+        capture_io(fn ->
+          assert {[], false} = CLI.await_run(self(), "run-budget", [], false)
+        end)
+
+      assert output =~ "== turn failed: context budget exceeded: estimated 10 input tokens, limit 5 =="
+      refute output =~ "%{type:"
     end
   end
 

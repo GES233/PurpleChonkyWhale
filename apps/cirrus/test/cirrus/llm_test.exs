@@ -77,6 +77,39 @@ defmodule Cirrus.LLMTest do
     assert opts[:access_token] == "sk-relay-123"
   end
 
+  test "fills the kernel client's context window from LLMDB", %{ctx: ctx} do
+    model = "deepseek:deepseek-flash"
+    expected = Cirrus.context_window(model)
+    assert is_integer(expected)
+
+    {:ok, _} = Context.use(ctx, LLM, model: model, backend: FakeBackend)
+
+    client =
+      eventually(fn ->
+        case Context.get(ctx, :llm) do
+          {:ok, client} -> client
+          :error -> nil
+        end
+      end)
+
+    assert client.context_window == expected
+  end
+
+  test "keeps an explicit context window", %{ctx: ctx} do
+    {:ok, _} =
+      Context.use(ctx, LLM, model: :fast, context_window: 123, backend: FakeBackend)
+
+    client =
+      eventually(fn ->
+        case Context.get(ctx, :llm) do
+          {:ok, client} -> client
+          :error -> nil
+        end
+      end)
+
+    assert client.context_window == 123
+  end
+
   defp eventually(fun, attempts \\ 50)
   defp eventually(_fun, 0), do: nil
 
