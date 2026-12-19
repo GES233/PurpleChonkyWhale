@@ -47,8 +47,14 @@ defmodule PurpleChonkyWhale.Tool do
   @type capability ::
           :fs_read | :fs_write | :exec | :net | :hmr | :memory | :ui | :mcp | :unknown
 
-  @typedoc "The execution environment handed to `execute/2` by the registry."
-  @type env :: map()
+  @typedoc """
+  The execution environment handed to `execute/2` by the registry.
+
+  The registry always passes a `%PurpleChonkyWhale.Tool.Env{}`; direct callers
+  may still pass a plain map or keyword list, so tools should keep reading keys
+  with `env[:key]` / `Access`.
+  """
+  @type env :: PurpleChonkyWhale.Tool.Env.t() | map() | keyword()
 
   @callback schema() :: schema()
   @callback execute(args :: map(), env()) :: {:ok, term()} | {:error, term()}

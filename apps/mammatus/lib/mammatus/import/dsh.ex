@@ -24,6 +24,9 @@ defmodule Mammatus.Import.Dsh do
   @behaviour Mammatus.Import
 
   import Mammatus.Import
+  import Mammatus.Import.Acc, only: [apply_errors: 1, put_message: 2]
+
+  alias Mammatus.Import.Acc
 
   @impl true
   def glob, do: "**/session.v4.jsonl.zstd"
@@ -51,7 +54,7 @@ defmodule Mammatus.Import.Dsh do
     {header, events} = split_header(events)
     session_id = "dsh:" <> (header["id"] || Path.basename(Path.dirname(path)))
 
-    initial = %{messages: [], tool_calls: [], errors: %{}, title: nil, ended_at: nil}
+    initial = Acc.new()
 
     acc =
       events
@@ -69,11 +72,7 @@ defmodule Mammatus.Import.Dsh do
       file: path
     }
 
-    %{
-      session: session,
-      messages: Enum.reverse(acc.messages),
-      tool_calls: Enum.reverse(acc.tool_calls)
-    }
+    Acc.finish(acc, session)
   end
 
   defp split_header([%{"type" => "session"} = header | rest]), do: {header, rest}
@@ -149,7 +148,7 @@ defmodule Mammatus.Import.Dsh do
       text: cap_text(parts_to_text(message["content"])),
       at: event["time"]
     })
-    |> put_error(message["toolCallId"], message["isError"])
+    |> Acc.put_error(message["toolCallId"], message["isError"])
   end
 
   defp event(%{"type" => "session/title", "data" => data}, acc, _session_id) do
@@ -169,31 +168,9 @@ defmodule Mammatus.Import.Dsh do
 
   defp decode_args(_), do: %{}
 
-  defp put_message(acc, message) do
-    %{acc | messages: [message | acc.messages], ended_at: latest(acc.ended_at, message.at)}
-  end
-
-  defp put_error(acc, nil, _), do: acc
-  defp put_error(acc, call_id, true), do: %{acc | errors: Map.put(acc.errors, call_id, 1)}
-  defp put_error(acc, call_id, _), do: %{acc | errors: Map.put_new(acc.errors, call_id, 0)}
-
   # The explicit `session/title` event wins over the first-user-message
   # fallback; keep whichever the log provides last.
   defp maybe_title(acc, text) do
     if is_nil(acc.title), do: %{acc | title: title_from(text)}, else: acc
   end
-
-  defp apply_errors(acc) do
-    tool_calls =
-      Enum.map(acc.tool_calls, fn row ->
-        row = %{row | is_error: Map.get(acc.errors, row.call_id)}
-        Map.delete(row, :call_id)
-      end)
-
-    %{acc | tool_calls: tool_calls}
-  end
-
-  defp latest(nil, at), do: at
-  defp latest(max, nil), do: max
-  defp latest(max, at), do: max(max, at)
 end

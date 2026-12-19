@@ -386,6 +386,62 @@ defmodule Clearance.Lint.AstTest do
     end
   end
 
+  describe "structured network flags" do
+    test "Elixir marks direct and nested-shell network use" do
+      assert %{verdict: :ask, flags: %{network?: true}} =
+               Lint.inspect(%{
+                 "runtime" => "elixir_subprocess",
+                 "code" => ~s|Req.get!("https://example.com")|
+               })
+
+      assert %{verdict: :ask, flags: %{network?: true}} =
+               Lint.inspect(%{
+                 "runtime" => "elixir_subprocess",
+                 "code" => ~s|System.cmd("curl", ["https://example.com"])|
+               })
+
+      assert %{verdict: :ask, flags: %{network?: false}} =
+               Lint.inspect(%{
+                 "runtime" => "elixir_subprocess",
+                 "code" => ~s|System.cmd("echo", ["hi"])|
+               })
+    end
+
+    test "Python marks imports and nested subprocess network use" do
+      assert %{verdict: :ask, flags: %{network?: true}} =
+               Python.analyze_facts(%{"imports" => ["requests"]})
+
+      assert %{verdict: :ask, flags: %{network?: true}} =
+               Python.analyze_facts(%{
+                 "calls" => [
+                   %{"callee" => "os.system", "args" => ["curl https://example.com"]}
+                 ]
+               })
+
+      assert %{verdict: :ask, flags: %{network?: false}} =
+               Python.analyze_facts(%{
+                 "calls" => [%{"callee" => "os.system", "args" => ["echo hi"]}]
+               })
+    end
+
+    test "PowerShell marks networking commands and .NET clients" do
+      assert %{verdict: :ask, flags: %{network?: true}} =
+               PowerShell.analyze_facts(%{"commands" => [%{"name" => "curl"}]})
+
+      assert %{verdict: :ask, flags: %{network?: true}} =
+               PowerShell.analyze_facts(%{
+                 "member_calls" => [
+                   %{"target" => "System.Net.WebClient", "member" => "DownloadString"}
+                 ]
+               })
+
+      assert %{verdict: :ask, flags: %{network?: false}} =
+               PowerShell.analyze_facts(%{
+                 "commands" => [%{"name" => "git", "args" => ["reset", "--hard"]}]
+               })
+    end
+  end
+
   describe "policy network grant integration with AST analyzers" do
     test "Elixir network call sets network_requested? and yields network?: true one-shot Grant" do
       test_pid = self()

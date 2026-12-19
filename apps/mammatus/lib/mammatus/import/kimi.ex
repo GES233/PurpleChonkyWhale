@@ -12,24 +12,15 @@ defmodule Mammatus.Import.Kimi do
   lifecycle noise (`step.*`, `usage.record`, `mcp.tools_discovered`, …).
   """
 
-  @behaviour Mammatus.Import
-
-  import Mammatus.Import
+  use Mammatus.Import
 
   @impl true
   def glob, do: "**/agents/main/wire.jsonl"
 
-  @impl true
-  def parse_tail(path, from_byte) do
-    with {:ok, events, new_byte} <- read_lines(path, from_byte) do
-      {:ok, build(path, events, from_byte), new_byte}
-    end
-  end
-
   defp build(path, events, from_byte) do
     meta = if from_byte == 0, do: state_meta(path), else: %{}
 
-    initial = %{messages: [], tool_calls: [], errors: %{}, title: nil, ended_at: nil}
+    initial = Acc.new()
 
     acc =
       events
@@ -47,11 +38,7 @@ defmodule Mammatus.Import.Kimi do
       file: path
     }
 
-    %{
-      session: session,
-      messages: Enum.reverse(acc.messages),
-      tool_calls: Enum.reverse(acc.tool_calls)
-    }
+    Acc.finish(acc, session)
   end
 
   defp session_id(path) do
@@ -150,34 +137,12 @@ defmodule Mammatus.Import.Kimi do
       text: cap_text(parts_to_text(result["output"] || result["content"])),
       at: at
     })
-    |> put_error(ev["toolCallId"], result["isError"])
+    |> Acc.put_error(ev["toolCallId"], result["isError"])
   end
 
   defp loop_event(_offset, _event, _at, acc, _path), do: acc
 
-  defp put_message(acc, message) do
-    %{acc | messages: [message | acc.messages], ended_at: latest(acc.ended_at, message.at)}
-  end
-
-  defp put_error(acc, nil, _), do: acc
-  defp put_error(acc, call_id, true), do: %{acc | errors: Map.put(acc.errors, call_id, 1)}
-  defp put_error(acc, call_id, _), do: %{acc | errors: Map.put_new(acc.errors, call_id, 0)}
-
   defp maybe_title(acc, text) do
     if is_nil(acc.title) and text != "", do: %{acc | title: title_from(text)}, else: acc
   end
-
-  defp apply_errors(acc) do
-    tool_calls =
-      Enum.map(acc.tool_calls, fn row ->
-        row = %{row | is_error: Map.get(acc.errors, row.call_id)}
-        Map.delete(row, :call_id)
-      end)
-
-    %{acc | tool_calls: tool_calls}
-  end
-
-  defp latest(nil, at), do: at
-  defp latest(max, nil), do: max
-  defp latest(max, at), do: max(max, at)
 end

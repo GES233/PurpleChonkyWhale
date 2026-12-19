@@ -65,6 +65,33 @@ defmodule Mammatus.Import do
 
   @optional_callbacks offset_strategy: 0
 
+  @doc """
+  Sets up a tail-reading importer.
+
+  The using module must define `build(path, events, from_byte)`. This macro
+  supplies the common `parse_tail/2` (read the new tail, then build a batch),
+  imports the shared accumulator helpers, and aliases `Mammatus.Import.Acc`.
+  Importers with another input shape (compressed or SQLite sources) declare
+  the behaviour and import what they need themselves.
+  """
+  defmacro __using__(_opts) do
+    quote do
+      @behaviour Mammatus.Import
+
+      import Mammatus.Import
+      import Mammatus.Import.Acc, only: [apply_errors: 1, put_message: 2]
+
+      alias Mammatus.Import.Acc
+
+      @impl true
+      def parse_tail(path, from_byte) do
+        with {:ok, events, new_byte} <- read_lines(path, from_byte) do
+          {:ok, build(path, events, from_byte), new_byte}
+        end
+      end
+    end
+  end
+
   @doc "Importer module for a source type."
   def module_for(:harness), do: Mammatus.Import.Harness
   def module_for(:kimi), do: Mammatus.Import.Kimi

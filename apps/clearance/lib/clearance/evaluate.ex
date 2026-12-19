@@ -134,7 +134,7 @@ defmodule Clearance.Evaluate do
 
   defp lint(_policy, _name, _args), do: ok_lint()
 
-  defp ok_lint, do: %{verdict: :ok, risk: :low, reasons: []}
+  defp ok_lint, do: %{verdict: :ok, risk: :low, reasons: [], flags: %{network?: false}}
 
   defp high_risk?(policy, lint, caps, name, args) do
     lint.verdict == :ask or

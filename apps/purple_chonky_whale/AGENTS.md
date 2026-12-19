@@ -2,14 +2,19 @@
 
 "Elixir's DSH implementation" (`README.md`), named after the 「紫色大肥鱼」 meme:
 a coding agent whose whole world is a durable session log, five pluggable
-seams, and a small set of plain-module tools. Everything below was read out of
-this tree; nothing is aspirational.
+seams, and a small set of plain-module tools.
+
+This file is the working guide for the kernel app. Module moduledocs are the
+design record for behaviour; the sections below cover commands, architecture,
+invariants and pitfalls. The execution core and the remote worker have their
+own docs: [`../pcw_core/AGENTS.md`](../pcw_core/AGENTS.md) and
+[`../krill/AGENTS.md`](../krill/AGENTS.md).
 
 ## Commands
 
 ```sh
 mix compile            # deps are vendored under deps/; Dexterous apps come from a sparse checkout
-mix test               # 207 tests / 0 doctests, ~5s; runtimes are skipped when absent
+mix test               # runtimes are skipped when absent
 mix format             # .formatter.exs covers mix.exs, config/, lib/, test/ — NOT examples/
 ```
 
@@ -54,181 +59,62 @@ single `run/{completed,failed,cancelled}` event, and exposes `await/2`,
 Applications start a default registry and supervisor; a composition may mount
 `AgentRunSupervisor` as its `:runs` component instead.
 
-The executor is a fourth, internal seam: `Tools.Executor` (model-facing
-surface) → `Executor.Runtime` behaviour (`run/2`) → a *plan* → `Executor.Runner`
-(the only place a subprocess is actually spawned and only place that touches a
-temp file).
+The executor is an internal layer behind the tools seam: `Tools.Executor`
+(model-facing surface) → `Executor.Runtime` behaviour (`run/2`) → a *plan* →
+`Executor.Runner` (the only place a subprocess is actually spawned and only
+place that touches a temp file). That plan/runtime machinery lives in
+`apps/pcw_core`.
 
 ## Module map
 
-> **Execution core lives in `apps/pcw_core`:** `Tool`, `ToolResult`,
-> `Security.*`, `Sandbox*`, `Executor.{Runner,Collector,Archive,Runtime}`,
-> `Executor.Runtimes.*` and `Tools.{Read,Write,Edit,Glob,Grep,Walk,AtomicFile,Executor}`
-> are compiled by the dependency-free-of-LLMs `:pcw_core` app under their
-> `PurpleChonkyWhale.*` names (see [`../pcw_core/AGENTS.md`](../pcw_core/AGENTS.md)).
-> The remote worker (`Krill`, `Krill.RemoteRunner`, `Krill.Remote.*`) lives in
-> `apps/krill` (see [`../krill/AGENTS.md`](../krill/AGENTS.md)). This app
-> depends on `:pcw_core` and keeps `Session`, `AgentLoop`, `AgentRun`, `LLM`,
-> `MCP`, `Memory`, the `Tools` registry and `Executor.OutputArchive`.
+The execution core lives in `apps/pcw_core`, compiled under the same
+`PurpleChonkyWhale.*` names: `Tool`, `ToolResult`, `Security.*`, `Sandbox*`,
+`Executor.{Runner,Collector,Archive,Runtime,Runtimes.*}` and
+`Tools.{Read,Write,Edit,Glob,Grep,Walk,AtomicFile,Executor}`. Read
+[`../pcw_core/AGENTS.md`](../pcw_core/AGENTS.md) for those modules. The list
+below is the kernel app; for any module, the moduledoc is the full design
+record.
 
-- `PurpleChonkyWhale` — an empty namespace module; `Application` starts the
-  default `AgentRunRegistry`, `AgentRunSupervisor` and `AgentRun.Outcomes`.
-- `AgentRun` / `AgentRunSupervisor` — supervised per-execution process and its
-  supervisor/registry (`:runs` when mounted as a component). `start/1`,
-  `await/2`, `cancel/2`, `steer/2`, `status/1`, `run_id/1`; every run settles at
-  most once, and terminal state is durable even though the process is
-  `:temporary` (`AgentRun.Outcomes` is the durable result cache). `start/1`
-  accepts `:parts` to attach content parts (e.g. images) to the prompt's
-  `user/message` event.
-- `LLM` / `LLM.Client` — component and the client consumers get. `:backend`
-  defaults to `ReqLLM` and is swapped for a fake in tests.
-- `TokenMeter` — conservative preflight estimates for messages and tool
-  definitions. `LLM.Client` checks them after the `llm/request` waterfall and
-  before the backend call; `:context_window` (filled by `Cirrus.LLM` from
-  `Cirrus.context_window/1`), `:max_input_tokens`, and `:context_reserve`
-  bound the input. `:max_run_tokens` / `:max_session_tokens` are enforced by
-  `AgentLoop` before each model step.
-- `Usage` — provider-usage accounting over the durable log. A settled model
-  step appends a non-model-visible `:"llm/usage"` event; `Usage.for_session/1`
-  and `Usage.for_run/2` sum tokens and reported `total_cost`, keeping
-  unpriced calls visible.
-- `Compaction` — automatic synchronous context reduction before model steps
-  at 80% of the input ceiling (`LLM` config `:compaction`, `false` disables).
-  Plans retain a recent tail, all system messages and the latest user input;
-  cuts never split tool batches. Summary requests are logged as
-  `context/compaction-start`, run without tools through the normal client and
-  cancellation path, and their usage counts toward run/session budgets.
-  Valid summaries append `context/compaction` checkpoints; `Session.messages/1`
-  projects preserved messages + summary + uncovered tail, including messages
-  arriving during summarization. Raw logs remain intact for Mammatus. Invalid,
-  stale, truncated or non-shrinking summaries never replace context. No input
-  ceiling means no automatic compaction; oversized indivisible inputs still
-  fail the hard guard. Request hooks see `purpose: :compaction`; summary
-  chunks are not emitted to user-facing stream listeners.
-- `Sessions` / `Session` — store handle and the append-only JSONL log
-  (`GenServer`). V1 files have a physical header followed by events with
-  `seq`/`id`/`parent_id`/`at`; headerless v0 files retain their disk shape.
-  The log persists before advancing memory, replays on open, and broadcasts
-  every append. A `user/message` may carry `"userId"` to mark the speaker in
-  multi-actor logs (the projection prefixes it); single-user logs omit it.
-  Binary image parts never enter the JSONL: append externalizes them to
-  content-addressed files under `<dir>/blobs/`, the event keeps a
-  `%{"type" => "image", "blob", "mediaType", "bytes"}` reference, and
-  projection rehydrates the bytes (a missing blob degrades to a text
-  placeholder, never a projection failure). This applies to any event;
-  `user/message` attachments ride the optional `"parts"` key and project to
-  a multi-part user message.
-  Internal helpers are `Session.Log` (format, replay/recovery and append),
-  `Session.Media` (blob externalization/rehydration), and `Session.Projection`
-  (provider messages and batch ordering). `Session` owns validation, tool-call
-  indexing and persist-before-broadcast/state-update ordering; helpers add no
-  processes, and public projection still runs in the caller.
-- `Presets` — **moved to the `noctilucent` app** (`Noctilucent.Presets`):
-  persona compositions are application policy, not kernel. The kernel keeps
+- `PurpleChonkyWhale` / `Application` — namespace module; `Application` starts
+  the default `AgentRunRegistry`, `AgentRunSupervisor` and `AgentRun.Outcomes`.
+- `AgentLoop` — the driver described above; it keeps no history of its own.
+- `AgentRun` / `AgentRunSupervisor` / `AgentRun.Outcomes` — supervised
+  per-execution process and its supervisor/registry (`:runs` when mounted as a
+  component), plus the durable result cache. `start/1` accepts `:parts` to
+  attach content parts (e.g. images) to the prompt's `user/message` event.
+- `LLM` / `LLM.Client` — the `:llm` component and the client consumers get;
+  `:backend` defaults to `ReqLLM` and is swapped for a fake in tests.
+- `TokenMeter` / `Usage` — preflight context estimates checked by `LLM.Client`,
+  and provider-usage/cost accounting over the durable log.
+- `Compaction` — automatic context reduction before model steps: plans, summary
+  checkpoints, staleness and projection rules. Read its moduledoc before
+  changing `Session.messages/1` or the summary path.
+- `Sessions` / `Session` with internal helpers `Session.Log`, `Session.Media`
+  and `Session.Projection` — the `:sessions` store, append-only JSONL format
+  and recovery, image-blob externalization/rehydration, and provider-message
+  projection. `Session` owns validation, tool-call indexing and
+  persist-before-broadcast/state-update ordering; helpers start no processes.
+- `Memory` with `Tools.MemorySave` / `Tools.MemoryUpdate` / `Tools.MemoryDelete`
+  — the `:memory` seam (layered `MEMORY.md` files) and its model tools.
+- `Tools` — the `:tools` registry and fail-closed `tools/pre-execute` pipeline,
+  MCP tool merging, and per-write-target serialization.
+- `MCP` — MCP servers as a tool source (internal, not a seam): clients,
+  generated tool modules and failure handling.
+- `Executor.OutputArchive` — session-owned `Executor.Archive` implementation
+  injected by `AgentLoop` as `env[:output_archive]`; see its moduledoc for the
+  archive format and limits.
+- `Tools.TodoWrite`, `Tools.Skill`, `Tools.Recompile` — kernel-only built-ins.
+- `Presets` moved to `noctilucent` (`Noctilucent.Presets`). The kernel keeps
   only the conventions the presets rely on: the `:tools` env keys `:cwd`,
-  `:skill_dirs` and `:vision?` (whether the model accepts image input).
-- `Memory` — the `:memory` seam: layered file-backed memory, one `MEMORY.md`
-  per layer directory, ordered most-specific-first. `recall/1` concatenates
-  layers (per-layer byte cap, truncation noted) for the caller to log as a
-  `system/message`; `remember/2` appends one dated line to the innermost
-  writable layer (layers default to read-only); `update_many/2` rewrites
-  matching lines atomically (all matches validated before writing),
-  `delete/2` removes matching lines. `Tools.MemorySave` (`memory_save`),
-  `Tools.MemoryUpdate` (`memory_update` — a batch list, so one call covers
-  update-many) and `Tools.MemoryDelete` (`memory_delete`) reach the handle
-  through the scope carried in the tools env.
-- `ToolResult` — converts callback results to the canonical `toolResult`
-  message (`content`, `details`, `isError`) and projects them to ReqLLM.
-  `{:ok, {:parts, parts}}` outputs (built with `text_part/1` / `image_part/2`)
-  become multi-part `content`; image parts project to `ContentPart.image/2`.
-- `Tools` — registry + fail-closed monotonic pipeline (`lookup/2`, `schemas/1`,
-  `execute/3`); typed results `{:ok, _}` | `{:error, %{type:, message:}}` with
-  `:type ∈ {:unknown_tool, :denied, :crashed}`. `execute/4` runs
-  `tools/pre-execute` monotonically (once `{:deny, _}` is set it cannot be
-  undone, grants combine via `Security.Grant.narrow/2`, and any hook crash or
-  invalid payload fails closed to `:denied`). With `require_grant?: true`,
-  every call requires an explicit `{:allow, %Security.Grant{}}` covering the
-  target tool's capabilities and optional runtime/root constraints. With
-  `:mcp_servers` configured it also owns the MCP clients (supervisor +
-  registry, lifetime bound to the composition via `Context.track/2`, like
-  `Sessions`) and merges their generated tool modules into the registry; a
-  static tool wins a name collision (with a warning). The `%Tools{}` handle
-  keeps the `%MCP{}` in its `:mcp` field. Calls whose module declares
-  `:fs_write` are serialized per write target (`Tool.write_target/3`: the
-  tool's own `write_target/2`, else `file_path`/`path`) so concurrent edits of
-  one file cannot erase each other; `Tools.Edit`/`Tools.Write` replace files
-  atomically (`Tools.AtomicFile`, temp + rename).
-- `MCP` — MCP servers as a tool source (internal, not a seam): connects to
-  each declared server via Anubis, lists its tools and `Module.create/3`s a
-  self-contained `Tool` module per tool, named `mcp_<server>_<tool>`
-  (non-`[a-zA-Z0-9_]` characters become `_`, runs collapse, collisions get a
-  hash suffix). Fail-open per server: a server that won't start or handshake
-  is dropped with a warning, and clients are `:temporary` children so a
-  crash-looper can't exhaust the supervisor and kill healthy siblings.
-  `call/4` maps MCP results onto the tool contract (text joined, images
-  base64-decoded into `{:parts, parts}`, errors → `{:error, %{type: :mcp}}`,
-  never raising). A composition with a streamable-HTTP server gets one Finch
-  pool supervised next to the clients (Anubis requires the caller to own the
-  pool); a transport naming its own `:finch_name` is used as given, stdio-only
-  compositions get none. `:backend` defaults to `Anubis.Client` and is faked
-  in tests, mirroring `LLM`'s `:backend`.
-- `Tool` — the tool contract (`schema/0`, `execute/2`, optional `capabilities/0`)
-  plus `capabilities/1` (defaulting undeclared tools to `[:unknown]`),
-  `resolve_path/2` and `authorize_path/3`.
-- `Security.Grant` — structured capability grant (`capabilities`, `tools`,
-  `writable_roots`, `readable_roots`, `allowed_runtimes`, `network?`,
-  `expires_at`) with `allows?/4`, monotonic `narrow/2`, and `apply_to_env/2`.
-- `Sandbox` / `Sandbox.Profile` / `Sandbox.Backend` / `Sandbox.{Host, Docker}` —
-  the `:sandbox` seam (`provide: [:sandbox]`) bounding subprocess execution
-  for both `Executor.Runner` plans and `{:stdio, opts}` `MCP` servers.
-  `Profile` enforces monotonic narrowing of `mode`, `writable_roots`,
-  `readable_roots`, and `network?` (`false | true | :on_grant`), failing
-  closed (`fail_open?: false`) when the selected backend is unavailable.
-  `Host` is the runnable pass-through backend; `Docker` wraps plans and stdio
-  transports into `--network=none --cap-drop=ALL --read-only` containers.
-- `Security.PathGuard` — kernel-level path boundary enforcement (`realpath`
-  with symlink-loop cap, segment-aware workspace root checks) and an
-  unconditional write self-destruct floor (filesystem roots, OS system dirs,
-  `System.user_home/0` & sensitive user/harness subdirs, `env[:protected_dirs]`).
-  Used by `Read`/`Write`/`Edit`/`Glob`/`Grep` and `Executor`'s `cwd`.
-- `Tools.{Read, Write, Edit, Glob, Grep, Executor, TodoWrite, Skill, Recompile}` — the built-ins.
-  `Read` returns image files (png/jpeg/gif/webp, ≤ 5 MB) as viewable image
-  parts, or a text description when the env's `vision?` is false or the bytes
-  fail the structural check of `valid_image_data?/2` (PNG signature+IEND,
-  JPEG SOI/EOI, GIF header+trailer, WebP RIFF header — corrupt/truncated
-  files must never enter the session log: one bad image makes the provider
-  reject every later request); its `image_media_type/1` / `max_image_bytes/0`
-  / `valid_image_data?/2` helpers are public so front ends (e.g. the
-  Noctilucent CLI's `@path` attachments) share the same policy.
-  `Tools.Walk` is the shared deterministic, symlink-safe, prune-aware walk and
-  glob compiler used by `glob`/`grep`; `TodoWrite` also emits `:"tools/todo"`.
-- `Executor.Runner` (in `pcw_core`) — port executor (`Runner.run/2` dispatches to
-  `env[:runner]` when set, e.g. `Krill.RemoteRunner`; `Executor.Collector` owns
-  head+tail capping, EOL normalization, OEM-codepage decoding and
-  `Executor.Archive` callbacks): merges stdout/stderr, treats a settled
-  process as a result (`exit status N` appended), kills the whole tree on
-  timeout, caps output head+tail, normalizes EOL, transcodes OEM-codepage
-  bytes, filters host env to an allowlist (explicitly unsetting secrets via
-  `false`), and pins `TEMP`/`TMP`/`TMPDIR` to a per-run scratch dir.
-- `Executor.OutputArchive` (here) — session-owned `Executor.Archive`
-  implementation injected by `AgentLoop` as `env[:output_archive]` (without it,
-  `Runner` uses `NullArchive` and keeps preview-only behavior). Adds only
-  that session's output directory to readable roots and protected write dirs;
-  explicit grant narrowing still applies. `output/start` / `output/end` log
-  paths, call/run identity, byte counts and exit/timeout/interrupted outcome.
-  Head/tail previews point to UTF-8 files for `read`/`grep` when truncated.
-  A monitored writer survives runner cancellation, preserving received bytes;
-  whole-VM crashes can leave `.raw` files and only a start record. Default
-  archive limit is 64 MiB/call (`env[:max_saved_output_bytes]`), with limits
-  and storage errors explicit. Files persist with the session, without TTL.
-  With `Krill.RemoteRunner`, raw chunks stream back to A so archiving stays here.
-- `Executor.Runtimes.{Shell, PowerShell, Python, Elixir, ElixirSubprocess}` —
-  each a `Executor.Runtime`; all but `Elixir` build plans (script content plus
-  the `:script` placeholder) for `Runner`, while `Elixir` evaluates in-process
-  with a stand-in group leader capturing IO (disabled by default; opt in via
-  `env[:allowed_runtimes]`). `PowerShell` prepends `$ErrorActionPreference = 'Stop'`
-  and `Set-StrictMode -Version Latest`; POSIX `Shell` prepends `set -euo pipefail`
-  (or `set -eu` for plain `sh`/`dash`).
+  `:skill_dirs` and `:vision?`.
+
+  The seam table above names each component's config keys and events; the
+  provider module's moduledoc owns the behaviour behind them. Do not restate
+  those details here.
+
+  The `:tools` registry normalizes its configured env and every per-call env
+  merge into a `PurpleChonkyWhale.Tool.Env`; presets and the agent loop build
+  that typed environment instead of passing bare maps between apps.
 
 ## Invariants to respect
 

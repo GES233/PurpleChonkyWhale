@@ -46,8 +46,10 @@ defmodule Clearance.Policy do
       `{:error, {:invalid_initial_lease_ttl_ms, value}}`. An explicit grant is
       kept with all its restrictions; `expires_at: nil` remains a deliberate
       permanent lease.
-    * `:lint` — `(args, opts -> %{verdict: :ok | :ask | :deny, reasons: [...]})`,
-      applied to the tools named in `:lint_tools`
+    * `:lint` — `(args, opts -> %{verdict: :ok | :ask | :deny, reasons: [...]})`
+      applied to the tools named in `:lint_tools`. A custom lint may also return
+      `flags: %{network?: boolean}`; `Clearance.Lint` always does, and the
+      approval request reads only that structured flag, never the reason text.
     * `:lint_tools` — tool names the lint applies to (default `[]`)
     * `:force_ask?` — `(name, args, caps -> boolean)` that forces approval
     * `:approval_caps` — capabilities that always require approval (default

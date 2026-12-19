@@ -22,13 +22,15 @@ defmodule Nacreous.Presets do
       `:auto_allow`, `:lease_ttl_ms`, `:initial_leases`)
     * `:sandbox_opts` — extra `PurpleChonkyWhale.Sandbox` config
     * `:mcp_servers` — MCP server declarations, passed to the `:tools` entry
+    * `:history_opts` — extra `Mammatus` config, merged over the defaults (the
+      index at `<home>/history.sqlite3` over `<home>/sessions`)
     * `:artifacts_opts` — extra `Nacreous.Artifacts` config; the default root is
       `<home>/artifacts`
   """
 
   alias Clearance.{Asker, Component, Lint}
   alias DexterousLoader.Entry
-  alias PurpleChonkyWhale.{Memory, Sandbox, Sessions, Tools}
+  alias PurpleChonkyWhale.{Memory, Sandbox, Sessions, Tool, Tools}
 
   @doc "The seam entries plus `:artifacts` and `:history` composing the work preset."
   @spec entries(keyword()) :: [Entry.t()]
@@ -83,13 +85,17 @@ defmodule Nacreous.Presets do
           require_grant?: true,
           require_sandbox?: true,
           sandbox: sandbox_config,
-          env: %{
-            cwd: cwd,
-            skill_dirs: skill_dirs(home, cwd),
-            vision?: Cirrus.vision?(model),
-            protected_dirs: protected,
-            allowed_runtimes: PurpleChonkyWhale.Tools.Executor.default_allowed_runtimes()
-          },
+          env:
+            Tool.Env.new(
+              %{
+                cwd: cwd,
+                skill_dirs: skill_dirs(home, cwd),
+                vision?: Cirrus.vision?(model),
+                protected_dirs: protected,
+                allowed_runtimes: PurpleChonkyWhale.Tools.Executor.default_allowed_runtimes()
+              },
+              strict?: true
+            ),
           mcp_servers: mcp_servers
         ]
       },

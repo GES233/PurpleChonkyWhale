@@ -13,7 +13,9 @@ defmodule PurpleChonkyWhale.Tools do
 
     * `:tools` — the tool modules (each implementing `PurpleChonkyWhale.Tool`)
     * `:env` — the execution environment handed to every `execute/2`
-      (e.g. `%{cwd: ...}`), defaults to `%{}`
+      (e.g. `%{cwd: ...}`), defaults to `%{}`. It is normalized to a
+      `PurpleChonkyWhale.Tool.Env`; unknown keys are retained as top-level
+      extensions for application-specific tools.
     * `:require_grant?` — when `true`, every tool call must obtain a valid
       `{:allow, %PurpleChonkyWhale.Security.Grant{}}` from `:"tools/pre-execute"`
       whose capabilities, tool scope and TTL cover the target tool; defaults to
@@ -88,7 +90,7 @@ defmodule PurpleChonkyWhale.Tools do
   @typedoc "The tool registry handle, the value bound to the `:tools` coeffect."
   @type t :: %__MODULE__{
           tools: %{String.t() => module()},
-          env: map(),
+          env: PurpleChonkyWhale.Tool.Env.t(),
           scope: Context.scope(),
           mcp: MCP.t() | nil,
           sandbox: Sandbox.t() | nil,
@@ -128,7 +130,7 @@ defmodule PurpleChonkyWhale.Tools do
 
     tools = Map.merge(mcp_tools, static_tools)
 
-    env = Keyword.get(config, :env, %{})
+    env = config |> Keyword.get(:env, %{}) |> Tool.Env.new()
     require_grant? = Keyword.get(config, :require_grant?, false) == true
 
     Context.set(ctx, :tools, %__MODULE__{
@@ -178,7 +180,7 @@ defmodule PurpleChonkyWhale.Tools do
   @doc "Return a copy of `registry` with `extra_env` merged into its base environment."
   @spec with_env(t(), map() | keyword()) :: t()
   def with_env(%__MODULE__{} = registry, extra_env) do
-    %{registry | env: Map.merge(registry.env || %{}, Map.new(extra_env))}
+    %{registry | env: Tool.Env.merge(registry.env || %{}, extra_env)}
   end
 
   @doc """
@@ -242,26 +244,30 @@ defmodule PurpleChonkyWhale.Tools do
   defp derive_env(%__MODULE__{} = registry, call_env) do
     base =
       (registry.env || %{})
-      |> Map.put_new(:scope, registry.scope)
+      |> Tool.Env.new()
+      |> Tool.Env.put(:scope, registry.scope)
       |> maybe_put_sandbox(registry)
       |> maybe_put_require_sandbox(registry)
 
-    Map.merge(base, Map.new(call_env))
+    Tool.Env.merge(base, Map.new(call_env))
   end
 
   defp maybe_put_sandbox(env, %__MODULE__{sandbox: %Sandbox{} = sandbox}) do
-    Map.put_new(env, :sandbox, sandbox)
+    if Tool.Env.get(env, :sandbox) == nil, do: Tool.Env.put(env, :sandbox, sandbox), else: env
   end
 
   defp maybe_put_sandbox(env, %__MODULE__{scope: scope}) do
     case Context.get(Context.new(scope), :sandbox) do
-      {:ok, %Sandbox{} = sandbox} -> Map.put_new(env, :sandbox, sandbox)
-      _ -> env
+      {:ok, %Sandbox{} = sandbox} ->
+        if Tool.Env.get(env, :sandbox) == nil, do: Tool.Env.put(env, :sandbox, sandbox), else: env
+
+      _ ->
+        env
     end
   end
 
   defp maybe_put_require_sandbox(env, %__MODULE__{require_sandbox?: true}) do
-    Map.put_new(env, :require_sandbox?, true)
+    Tool.Env.put(env, :require_sandbox?, true)
   end
 
   defp maybe_put_require_sandbox(env, _registry), do: env

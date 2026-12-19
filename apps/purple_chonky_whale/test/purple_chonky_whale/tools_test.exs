@@ -73,6 +73,7 @@ defmodule PurpleChonkyWhale.ToolsTest do
   end
 
   test "provides the registry with the tool schemas", %{registry: registry} do
+    assert %Tool.Env{cwd: "/tmp/work"} = registry.env
     assert ["crash", "echo"] = registry |> Tools.schemas() |> Enum.map(& &1.name)
     assert {:ok, Echo} = Tools.lookup(registry, "echo")
     assert :error = Tools.lookup(registry, "nope")

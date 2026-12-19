@@ -29,6 +29,11 @@ defmodule Clearance.Lint do
       require explicit one-shot confirmation.
     * `:ok` (`:low`) — ordinary commands governed by standard capability policy
       and active TTL leases.
+
+  Every assessment carries `flags: %{network?: boolean}`. This is the machine
+  contract used by approval requests to decide whether an approval needs a
+  network grant; the strings in `:reasons` are display-only and may be reworded
+  without changing policy semantics.
   """
 
   alias Clearance.Lint.Ast.Elixir, as: ElixirAst
@@ -37,11 +42,13 @@ defmodule Clearance.Lint do
   @type verdict :: :ok | :ask | :deny
   @type risk :: :low | :high | :critical
   @type analyzer :: :ast_elixir | :ast_powershell | :ast_python | :regex | :regex_fallback
+  @type flags :: %{network?: boolean()}
   @type assessment :: %{
           verdict: verdict(),
           risk: risk(),
           reasons: [String.t()],
-          analyzer: analyzer()
+          analyzer: analyzer(),
+          flags: flags()
         }
 
   @destructive_verb_re ~r/\b(?:rm|rmdir|rd|del|erase|Remove-Item|ri|Clear-Content|Move-Item|File\.rm_rf|File\.rm|shutil\.rmtree|os\.remove|os\.unlink)\b/i
@@ -96,7 +103,9 @@ defmodule Clearance.Lint do
     end
   end
 
-  def inspect(_args, _opts), do: %{verdict: :ok, risk: :low, reasons: [], analyzer: :regex}
+  def inspect(_args, _opts) do
+    %{verdict: :ok, risk: :low, reasons: [], analyzer: :regex, flags: %{network?: false}}
+  end
 
   @doc """
   Inspect a raw shell command string using the regex ruleset (used directly for
@@ -123,7 +132,8 @@ defmodule Clearance.Lint do
           verdict: :ask,
           risk: :high,
           reasons: [fallback_note],
-          analyzer: :regex_fallback
+          analyzer: :regex_fallback,
+          flags: %{network?: false}
         }
     end
   end
@@ -132,16 +142,36 @@ defmodule Clearance.Lint do
     protected_dirs = opts |> Access.get(:protected_dirs, []) |> List.wrap()
     deny_reasons = deny_reasons(code, runtime, protected_dirs)
 
-    if deny_reasons != [] do
-      %{verdict: :deny, risk: :critical, reasons: Enum.uniq(deny_reasons), analyzer: analyzer}
-    else
-      ask_reasons = ask_reasons(code, runtime)
+    cond do
+      deny_reasons != [] ->
+        %{
+          verdict: :deny,
+          risk: :critical,
+          reasons: Enum.uniq(deny_reasons),
+          analyzer: analyzer,
+          flags: %{network?: false}
+        }
 
-      if ask_reasons != [] do
-        %{verdict: :ask, risk: :high, reasons: Enum.uniq(ask_reasons), analyzer: analyzer}
-      else
-        %{verdict: :ok, risk: :low, reasons: [], analyzer: analyzer}
-      end
+      true ->
+        {ask_reasons, network?} = ask_reasons(code, runtime)
+
+        if ask_reasons != [] do
+          %{
+            verdict: :ask,
+            risk: :high,
+            reasons: Enum.uniq(ask_reasons),
+            analyzer: analyzer,
+            flags: %{network?: network?}
+          }
+        else
+          %{
+            verdict: :ok,
+            risk: :low,
+            reasons: [],
+            analyzer: analyzer,
+            flags: %{network?: false}
+          }
+        end
     end
   end
 
@@ -301,31 +331,32 @@ defmodule Clearance.Lint do
 
   defp ask_reasons(code, runtime) do
     checks = [
-      {runtime == "elixir", "in-process Elixir runtime evaluates inside the agent BEAM"},
+      {runtime == "elixir", "in-process Elixir runtime evaluates inside the agent BEAM", false},
       {Regex.match?(
          ~r/\brm\b[^\n;|&]*(?:-[^\s]*[rRf][^\s]*|--recursive|--force)|\bRemove-Item\b[^\n;|&]*(?:-Recurse|-Force)|\brmdir\b[^\n;|&]*\/s|\bdel\b[^\n;|&]*\/[sqf]|\b(?:File\.rm_rf|shutil\.rmtree)\b/i,
          code
-       ), "recursive or forced file deletion"},
+       ), "recursive or forced file deletion", false},
       {Regex.match?(
          ~r/\bgit\s+(?:reset\s+--hard|clean\s+-[^\n]*f|push\s+(?:--force|-f)\b|checkout\s+--\s+\.)/i,
          code
-       ), "destructive git operation"},
+       ), "destructive git operation", false},
       {Regex.match?(~r/\b(?:chmod\s+-R|chown\s+-R|icacls|takeown)\b/i, code),
-       "recursive permission or ownership change"},
+       "recursive permission or ownership change", false},
       {Regex.match?(
          ~r/\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|ssh|scp|rsync|nc|ncat|mix\s+deps\.get|npm\s+install|pnpm\s+(?:add|install)|pip\s+install|cargo\s+install)\b/i,
          code
-       ), "network access or package installation"},
+       ), "network access or package installation", true},
       {Regex.match?(
          ~r/\b(?:Invoke-Expression|iex)\b|\b(?:pwsh|powershell)\b[^\n]*(?:-EncodedCommand|-enc)\b|\beval\s+/i,
          code
-       ), "dynamic expression evaluation or encoded command"},
+       ), "dynamic expression evaluation or encoded command", false},
       {Regex.match?(
          ~r/\b(?:sudo|runas|Stop-Process|taskkill|systemctl|sc\.exe)\b|\breg\s+(?:add|delete|import)\b|HK(?:LM|CU):/i,
          code
-       ), "privileged, process, service, or registry operation"}
+       ), "privileged, process, service, or registry operation", false}
     ]
 
-    for {true, reason} <- checks, do: reason
+    matched = Enum.filter(checks, &elem(&1, 0))
+    {Enum.map(matched, &elem(&1, 1)), Enum.any?(matched, &elem(&1, 2))}
   end
 end

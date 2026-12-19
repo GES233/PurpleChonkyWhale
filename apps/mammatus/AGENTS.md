@@ -72,7 +72,12 @@ engineering (helpers control token budget; never dump whole sessions).
 - `lib/mammatus/schema.ex` — versioned DDL.
 - `lib/mammatus/indexer.ex` — scan loop, watermarks, statement building.
 - `lib/mammatus/import.ex` + `import/{harness,kimi,codex,claude,dsh,hermes}.ex` —
-  importer behaviour, shared tail-reading, per-source mappings.
+  importer behaviour, shared tail-reading, per-source mappings. Tail importers
+  `use Mammatus.Import` for the common `parse_tail/2`; `import/acc.ex` owns the
+  shared accumulator (`new/0`, `put_message/2`, `put_error/3`,
+  `apply_errors/1`, `finish/2`). Hermes keeps its own accumulator and
+  `parse_tail/2` (many sessions per file); the compressed DSH source keeps only
+  its own `parse_tail/2` and still uses the shared accumulator.
 - `lib/mammatus/query.ex` — the read API (search/sessions/read/query) with caps.
 - `lib/mammatus/tools.ex` + `tools/{search,sessions,read,query}.ex` — the
   four `history_*` tools (`capabilities: [:memory]`, hence auto-allowed by

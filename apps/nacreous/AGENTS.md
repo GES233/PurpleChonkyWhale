@@ -40,8 +40,7 @@ plus the four `history_*` tools; `require_grant?: true`,
 The artifacts root and the preset home are in `protected_dirs`.
 
 Options: `:model :home :cwd :llm_opts :policy_opts :sandbox_opts
-:mcp_servers :artifacts_opts :history_opts` (note: `:history_opts` exists in
-code but is missing from the moduledoc). Default home is `~/.nacreous`,
+:mcp_servers :history_opts :artifacts_opts`. Default home is `~/.nacreous`,
 falling back to `<cwd>/.nacreous`.
 
 ## The `:artifacts` component
@@ -160,16 +159,10 @@ file lock. Artifact creation writes to a temp dir and renames into place.
 
 ## Pitfalls
 
-- `Nacreous` (top-level moduledoc) describes member identity/ACLs, a
-  messaging gateway and project-progress projections — **aspirational, with
-  no implementation yet**. The only implemented subsystem is Artifacts. Don't
-  cite the moduledoc as fact.
 - Deleted node ids are permanently dead: a regeneration cannot re-`insert` a
   deleted id, and there is no fuzzy relocation. Ids should be semantic
   (`sec:applicant`), never array indices or pixel coordinates.
 - Skill content is not markup: never put Typst code in paragraph text; the
   renderer escapes everything anyway.
-- `presets.ex`'s moduledoc option list is missing `:history_opts` — the code
-  is authoritative.
 - `Model.Form` accepts forward parent references, so validation order matters
   when editing the schema: collect ids first, then check types/cycles.

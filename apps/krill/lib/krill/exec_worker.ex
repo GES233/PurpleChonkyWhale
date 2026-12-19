@@ -5,6 +5,7 @@ defmodule Krill.ExecWorker do
 
   alias Krill.StreamArchive
   alias PurpleChonkyWhale.Executor.Runner
+  alias PurpleChonkyWhale.Tool
 
   # B discards the rendered preview (A accumulates the real head+tail from the
   # streamed chunks), so a small preview cap is enough on the execution side.
@@ -89,20 +90,24 @@ defmodule Krill.ExecWorker do
     config = state.config
     opts = state.opts
 
-    env = %{
-      cwd: state.cwd,
-      sandbox: config.sandbox,
-      require_sandbox?: true,
-      readable_roots: config.readable_roots,
-      writable_roots: config.writable_roots,
-      protected_dirs: config.protected_dirs,
-      allowed_runtimes: config.allowed_runtimes,
-      shell_env: Keyword.get(opts, :shell_env, %{}),
-      env_allowlist: Keyword.get(opts, :env_allowlist, []),
-      output_archive: StreamArchive,
-      stream_to: %{collector: state.collector, req_id: state.req_id},
-      stream_timeout_ms: Keyword.get(opts, :timeout_ms, 30_000)
-    }
+    env =
+      Tool.Env.new(
+        %{
+          cwd: state.cwd,
+          sandbox: config.sandbox,
+          require_sandbox?: true,
+          readable_roots: config.readable_roots,
+          writable_roots: config.writable_roots,
+          protected_dirs: config.protected_dirs,
+          allowed_runtimes: config.allowed_runtimes,
+          shell_env: Keyword.get(opts, :shell_env, %{}),
+          env_allowlist: Keyword.get(opts, :env_allowlist, []),
+          output_archive: StreamArchive,
+          stream_to: %{collector: state.collector, req_id: state.req_id},
+          stream_timeout_ms: Keyword.get(opts, :timeout_ms, 30_000)
+        },
+        strict?: true
+      )
 
     env =
       case Keyword.get(opts, :grant) do

@@ -390,7 +390,7 @@ defmodule Clearance.Lint.Ast.PowerShell do
   def analyze_facts(facts, opts \\ []) when is_map(facts) do
     protected_dirs = opts |> Access.get(:protected_dirs, []) |> List.wrap()
 
-    acc = %{deny: [], ask: [], protected_dirs: protected_dirs}
+    acc = %{deny: [], ask: [], network?: false, protected_dirs: protected_dirs}
 
     acc =
       acc
@@ -591,7 +591,7 @@ defmodule Clearance.Lint.Ast.PowerShell do
     is_net? = (is_binary(name) and MapSet.member?(@network_cmds, name)) or pkg_install?
 
     if is_net? do
-      acc = add_ask(acc, "network access or package installation")
+      acc = acc |> Map.put(:network?, true) |> add_ask("network access or package installation")
 
       if Enum.any?(args, &TargetRules.credential_target?/1) do
         add_deny(
@@ -690,7 +690,9 @@ defmodule Clearance.Lint.Ast.PowerShell do
 
       acc =
         if MapSet.member?(@network_dotnet_types, target) do
-          add_ask(acc, "network access or package installation")
+          acc
+          |> Map.put(:network?, true)
+          |> add_ask("network access or package installation")
         else
           acc
         end
@@ -744,13 +746,31 @@ defmodule Clearance.Lint.Ast.PowerShell do
 
     cond do
       deny != [] ->
-        %{verdict: :deny, risk: :critical, reasons: deny, analyzer: :ast_powershell}
+        %{
+          verdict: :deny,
+          risk: :critical,
+          reasons: deny,
+          analyzer: :ast_powershell,
+          flags: %{network?: acc.network?}
+        }
 
       ask != [] ->
-        %{verdict: :ask, risk: :high, reasons: ask, analyzer: :ast_powershell}
+        %{
+          verdict: :ask,
+          risk: :high,
+          reasons: ask,
+          analyzer: :ast_powershell,
+          flags: %{network?: acc.network?}
+        }
 
       true ->
-        %{verdict: :ok, risk: :low, reasons: [], analyzer: :ast_powershell}
+        %{
+          verdict: :ok,
+          risk: :low,
+          reasons: [],
+          analyzer: :ast_powershell,
+          flags: %{network?: acc.network?}
+        }
     end
   end
 end

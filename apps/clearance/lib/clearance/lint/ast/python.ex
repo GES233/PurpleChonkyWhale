@@ -363,7 +363,8 @@ defmodule Clearance.Lint.Ast.Python do
           verdict: :ask,
           risk: :high,
           reasons: ["Python syntax error; cannot statically analyze AST"],
-          analyzer: :ast_python
+          analyzer: :ast_python,
+          flags: %{network?: false}
         }
 
       _ ->
@@ -578,14 +579,8 @@ defmodule Clearance.Lint.Ast.Python do
               Enum.reduce(nested.reasons, acc, &add_deny(&2, &1))
 
             :ask ->
-              Enum.reduce(nested.reasons, acc, fn r, a ->
-                a =
-                  if r == "network access or package installation",
-                    do: %{a | network?: true},
-                    else: a
-
-                add_ask(a, r)
-              end)
+              acc = if nested.flags.network?, do: %{acc | network?: true}, else: acc
+              Enum.reduce(nested.reasons, acc, &add_ask(&2, &1))
 
             :ok ->
               acc
@@ -650,13 +645,31 @@ defmodule Clearance.Lint.Ast.Python do
 
     cond do
       deny != [] ->
-        %{verdict: :deny, risk: :critical, reasons: deny, analyzer: :ast_python}
+        %{
+          verdict: :deny,
+          risk: :critical,
+          reasons: deny,
+          analyzer: :ast_python,
+          flags: %{network?: acc.network?}
+        }
 
       ask != [] ->
-        %{verdict: :ask, risk: :high, reasons: ask, analyzer: :ast_python}
+        %{
+          verdict: :ask,
+          risk: :high,
+          reasons: ask,
+          analyzer: :ast_python,
+          flags: %{network?: acc.network?}
+        }
 
       true ->
-        %{verdict: :ok, risk: :low, reasons: [], analyzer: :ast_python}
+        %{
+          verdict: :ok,
+          risk: :low,
+          reasons: [],
+          analyzer: :ast_python,
+          flags: %{network?: acc.network?}
+        }
     end
   end
 end

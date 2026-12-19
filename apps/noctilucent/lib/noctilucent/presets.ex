@@ -30,10 +30,11 @@ defmodule Noctilucent.Presets do
     * `:prompt` — the persona's opening system prompt, either a binary (used
       verbatim) or a `(cwd :: String.t() -> String.t())` fun
 
-  `entries/2` returns the six seam entries (`:llm`, `:sessions`, `:sandbox`,
-  `:tools`, `:memory`, `:policy`) ready for `DexterousLoader.start_link/2`;
-  `system_prompt/2` gives the persona's opening `:"system/message"` content,
-  which the caller appends to a fresh session (model-visible means logged).
+  `entries/2` returns the composition entries (`:llm`, `:sessions`, `:sandbox`,
+  `:tools`, `:memory`, `:history`, `:policy`) ready for
+  `DexterousLoader.start_link/2`; `system_prompt/2` gives the persona's opening
+  `:"system/message"` content, which the caller appends to a fresh session
+  (model-visible means logged).
 
   Isolation between personas falls out of the composition: each preset points
   `:sessions` at its own directory, declares its own tool list, and layers
@@ -41,7 +42,7 @@ defmodule Noctilucent.Presets do
   (read-only, `~/.agents/memory`); each loader gets its own scope (and with
   it, its own event bus).
 
-  Options for `entries/2` and `system_prompt/2`:
+  Options for `entries/2` (`system_prompt/2` reads only `:cwd`):
 
     * `:model` — ReqLLM model spec (default: the descriptor's)
     * `:home` — base directory for persona state (default `~/.pcw`); session
@@ -65,6 +66,9 @@ defmodule Noctilucent.Presets do
       dir). Pass `:sources` to add external logs, e.g. kimi-code's
       `~/.kimi-code/sessions` with `%{type: :kimi, dir: ...}` — when you do,
       include the harness source too, as the merge replaces the list
+    * `:remote` — krill node target (see `Krill.Transport`); replaces the five
+      file tools with `Krill.Remote.*`, drops `recompile`, and runs `execute`
+      through `Krill.RemoteRunner`
 
   The skill directory chain (earlier entries win name collisions) is:
   workspace (`<cwd>/.agents/skills`, `<cwd>/.claude/skills`, `<cwd>/skills`)
@@ -72,7 +76,7 @@ defmodule Noctilucent.Presets do
   """
 
   alias Noctilucent.Policy
-  alias PurpleChonkyWhale.{Memory, Sandbox, Sessions, Tools}
+  alias PurpleChonkyWhale.{Memory, Sandbox, Sessions, Tool, Tools}
   alias DexterousLoader.Entry
 
   @type persona :: atom()
@@ -288,13 +292,16 @@ defmodule Noctilucent.Presets do
           require_sandbox?: true,
           sandbox: sandbox_config,
           env:
-            %{
-              cwd: cwd,
-              skill_dirs: skill_dirs(home, persona, cwd, remote != nil),
-              vision?: Cirrus.vision?(model),
-              protected_dirs: protected,
-              allowed_runtimes: PurpleChonkyWhale.Tools.Executor.default_allowed_runtimes()
-            }
+            Tool.Env.new(
+              %{
+                cwd: cwd,
+                skill_dirs: skill_dirs(home, persona, cwd, remote != nil),
+                vision?: Cirrus.vision?(model),
+                protected_dirs: protected,
+                allowed_runtimes: PurpleChonkyWhale.Tools.Executor.default_allowed_runtimes()
+              },
+              strict?: true
+            )
             |> maybe_put_remote(remote),
           mcp_servers: mcp_servers
         ]
@@ -396,10 +403,7 @@ defmodule Noctilucent.Presets do
   defp maybe_put_remote(env, nil), do: env
 
   defp maybe_put_remote(env, remote) do
-    Map.merge(env, %{
-      remote: remote,
-      runner: Krill.RemoteRunner
-    })
+    Tool.Env.merge(env, %{remote: remote, runner: Krill.RemoteRunner})
   end
 
   defp skill_dirs(home, persona, cwd, remote?) do

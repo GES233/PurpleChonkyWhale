@@ -13,30 +13,13 @@ defmodule Mammatus.Import.Claude do
   doesn't recognize.
   """
 
-  @behaviour Mammatus.Import
-
-  import Mammatus.Import
+  use Mammatus.Import
 
   @impl true
   def glob, do: "**/*.jsonl"
 
-  @impl true
-  def parse_tail(path, from_byte) do
-    with {:ok, events, new_byte} <- read_lines(path, from_byte) do
-      {:ok, build(path, events, from_byte), new_byte}
-    end
-  end
-
   defp build(path, events, _from_byte) do
-    initial = %{
-      messages: [],
-      tool_calls: [],
-      errors: %{},
-      title: nil,
-      ended_at: nil,
-      started_at: nil,
-      cwd: nil
-    }
+    initial = Acc.new(%{cwd: nil})
 
     acc =
       events
@@ -54,11 +37,7 @@ defmodule Mammatus.Import.Claude do
       file: path
     }
 
-    %{
-      session: session,
-      messages: Enum.reverse(acc.messages),
-      tool_calls: Enum.reverse(acc.tool_calls)
-    }
+    Acc.finish(acc, session)
   end
 
   defp session_id(path, events) do
@@ -95,7 +74,7 @@ defmodule Mammatus.Import.Claude do
         at: at
       })
 
-    acc = %{acc | cwd: acc.cwd || event["cwd"], started_at: earliest(acc.started_at, at)}
+    acc = %{acc | cwd: acc.cwd || event["cwd"]}
 
     acc =
       if role == "user" and is_nil(acc.title) do
@@ -132,7 +111,7 @@ defmodule Mammatus.Import.Claude do
           text: cap_text(text_of(part["content"])),
           at: at
         })
-        |> put_error(part["tool_use_id"], part["is_error"])
+        |> Acc.put_error(part["tool_use_id"], part["is_error"])
 
       _part, acc ->
         acc
@@ -159,35 +138,4 @@ defmodule Mammatus.Import.Claude do
 
   defp session_id_for(%{"sessionId" => id}, _path) when is_binary(id), do: "claude:" <> id
   defp session_id_for(_event, path), do: "claude:" <> Path.basename(path, ".jsonl")
-
-  defp put_message(acc, message) do
-    %{
-      acc
-      | messages: [message | acc.messages],
-        ended_at: latest(acc.ended_at, message.at),
-        started_at: earliest(acc.started_at, message.at)
-    }
-  end
-
-  defp put_error(acc, nil, _), do: acc
-  defp put_error(acc, call_id, true), do: %{acc | errors: Map.put(acc.errors, call_id, 1)}
-  defp put_error(acc, call_id, _), do: %{acc | errors: Map.put_new(acc.errors, call_id, 0)}
-
-  defp apply_errors(acc) do
-    tool_calls =
-      Enum.map(acc.tool_calls, fn row ->
-        row = %{row | is_error: Map.get(acc.errors, row.call_id)}
-        Map.delete(row, :call_id)
-      end)
-
-    %{acc | tool_calls: tool_calls}
-  end
-
-  defp latest(nil, at), do: at
-  defp latest(max, nil), do: max
-  defp latest(max, at), do: max(max, at)
-
-  defp earliest(nil, at), do: at
-  defp earliest(min, nil), do: min
-  defp earliest(min, at), do: min(min, at)
 end

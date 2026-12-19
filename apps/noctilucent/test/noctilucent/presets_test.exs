@@ -4,7 +4,7 @@ defmodule Noctilucent.PresetsTest do
   @moduletag :tmp_dir
 
   alias Noctilucent.{Policy, Presets}
-  alias PurpleChonkyWhale.{Memory, Sandbox, Sessions, Tools}
+  alias PurpleChonkyWhale.{Memory, Sandbox, Sessions, Tool, Tools}
   alias Dexterous.Context
   alias DexterousLoader.Entry
 
@@ -27,6 +27,7 @@ defmodule Noctilucent.PresetsTest do
       tools_config = entry(entries, :tools).config
       assert Keyword.fetch!(tools_config, :require_grant?) == true
       assert Keyword.fetch!(tools_config, :require_sandbox?) == true
+      assert %Tool.Env{} = Keyword.fetch!(tools_config, :env)
 
       sandbox_config = entry(entries, :sandbox).config
       expected_mode = if persona == :tutor, do: :read_only, else: :workspace_write
@@ -74,6 +75,7 @@ defmodule Noctilucent.PresetsTest do
     refute Tools.Recompile in tools
 
     env = Keyword.fetch!(tools_config, :env)
+    assert %Tool.Env{} = env
     assert env[:remote] == remote
     assert env[:runner] == Krill.RemoteRunner
     assert env[:cwd] == "D:/work/proj"

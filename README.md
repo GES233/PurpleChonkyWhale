@@ -2,29 +2,10 @@
 
 An Elixir agent harness and the applications built on it.
 
-- [`apps/purple_chonky_whale`](apps/purple_chonky_whale/README.md) — the
-  harness library: durable session log, five pluggable seams (`:llm`,
-  `:sessions`, `:tools`, `:memory`, `:sandbox`), the agent loop and run
-  supervision. This is the integration surface for everything else.
-- `apps/clearance` — shared authorization: decides whether a tool call may
-  run (auto-allow, TTL leases, one serialized approval prompt) and owns the
-  static shell/AST analyzers.
-- `apps/cirrus` — shared LLM entry point in front of the `:llm` seam:
-  named model aliases / endpoint profiles and centralized capability
-  lookups.
-- `apps/pcw_core` — the dependency-light execution core (tool contract,
-  path/sandbox security, subprocess runner and built-in file/`execute`
-  tools) shared by the kernel and `krill`. See
-  [`apps/pcw_core/AGENTS.md`](apps/pcw_core/AGENTS.md).
-- `apps/krill` — a small standalone worker for running file tools and
-  subprocesses on a remote/isolated machine (e.g. a Hyper-V work VM) over
-  BEAM distribution. See [`apps/krill/AGENTS.md`](apps/krill/AGENTS.md).
-- `apps/noctilucent` — the personal agent application (personas, personal
-  interaction surface).
-- `apps/nacreous` — the work agent application (multi-user, project
-  progress).
-- `apps/mammatus` — episodic memory: a SQLite + FTS5 index over session
-  logs, exposed to the agent as read-only `history_*` tools.
+The umbrella contains the harness library `purple_chonky_whale`, the two agent
+applications `noctilucent` and `nacreous`, and their shared apps `pcw_core`,
+`clearance`, `cirrus`, `mammatus` and `krill`. The app map with links is in
+[AGENTS.md](AGENTS.md); each app's own README or AGENTS covers usage.
 
 Run everything from the umbrella root: `mix test`, `mix format`.
 

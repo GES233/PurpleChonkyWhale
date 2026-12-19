@@ -222,15 +222,18 @@ defmodule Krill do
     do: "krill node has no workspace root configured (start with mix krill --root <dir>)"
 
   defp base_env(config) do
-    %{
-      cwd: config.cwd,
-      sandbox: config.sandbox,
-      require_sandbox?: true,
-      readable_roots: config.readable_roots,
-      writable_roots: config.writable_roots,
-      protected_dirs: config.protected_dirs,
-      allowed_runtimes: config.allowed_runtimes
-    }
+    Tool.Env.new(
+      %{
+        cwd: config.cwd,
+        sandbox: config.sandbox,
+        require_sandbox?: true,
+        readable_roots: config.readable_roots,
+        writable_roots: config.writable_roots,
+        protected_dirs: config.protected_dirs,
+        allowed_runtimes: config.allowed_runtimes
+      },
+      strict?: true
+    )
   end
 
   defp maybe_put_grant(env, %PurpleChonkyWhale.Security.Grant{} = grant),

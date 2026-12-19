@@ -21,6 +21,13 @@ contracts, not worker-specific APIs:
   optional `capabilities/0` and `write_target/2`), plus `capabilities/1`
   (undeclared tools default to `[:unknown]` so policies fail closed),
   `resolve_path/2` and `authorize_path/3`.
+- `PurpleChonkyWhale.Tool.Env` — the typed execution environment passed to
+  tools: one place declaring the cross-app keys (`cwd`, roots, sandbox,
+  session, remote runner, timeouts, …), constructors `new/2` / `merge/2`, and
+  top-level extension keys for application-specific tools. The registry
+  normalizes every producer's map into this struct; direct tool callers may
+  still pass plain maps or keyword lists, so tools keep reading through
+  `Access`.
 - `PurpleChonkyWhale.ToolResult` — provider-neutral canonical `toolResult`
   map (`content`, `details`, `isError`), `text_part/1` / `image_part/2`,
   `cancelled/4`, `outcome_unknown/4` and legacy normalization. ReqLLM

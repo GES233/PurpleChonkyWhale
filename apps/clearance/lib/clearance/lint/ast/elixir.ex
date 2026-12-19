@@ -142,7 +142,8 @@ defmodule Clearance.Lint.Ast.Elixir do
           verdict: :ask,
           risk: :high,
           reasons: Enum.uniq(base_ask ++ ["Elixir syntax error; cannot statically analyze AST"]),
-          analyzer: :ast_elixir
+          analyzer: :ast_elixir,
+          flags: %{network?: false}
         }
     end
   end
@@ -384,14 +385,8 @@ defmodule Clearance.Lint.Ast.Elixir do
               Enum.reduce(nested.reasons, acc, &add_deny(&2, &1))
 
             :ask ->
-              Enum.reduce(nested.reasons, acc, fn r, a ->
-                a =
-                  if r == "network access or package installation",
-                    do: %{a | network?: true},
-                    else: a
-
-                add_ask(a, r)
-              end)
+              acc = if nested.flags.network?, do: %{acc | network?: true}, else: acc
+              Enum.reduce(nested.reasons, acc, &add_ask(&2, &1))
 
             :ok ->
               acc
@@ -741,13 +736,31 @@ defmodule Clearance.Lint.Ast.Elixir do
 
     cond do
       deny != [] ->
-        %{verdict: :deny, risk: :critical, reasons: deny, analyzer: :ast_elixir}
+        %{
+          verdict: :deny,
+          risk: :critical,
+          reasons: deny,
+          analyzer: :ast_elixir,
+          flags: %{network?: acc.network?}
+        }
 
       ask != [] ->
-        %{verdict: :ask, risk: :high, reasons: ask, analyzer: :ast_elixir}
+        %{
+          verdict: :ask,
+          risk: :high,
+          reasons: ask,
+          analyzer: :ast_elixir,
+          flags: %{network?: acc.network?}
+        }
 
       true ->
-        %{verdict: :ok, risk: :low, reasons: [], analyzer: :ast_elixir}
+        %{
+          verdict: :ok,
+          risk: :low,
+          reasons: [],
+          analyzer: :ast_elixir,
+          flags: %{network?: acc.network?}
+        }
     end
   end
 end

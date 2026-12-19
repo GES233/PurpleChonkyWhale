@@ -3,7 +3,7 @@ defmodule Nacreous.PresetsTest do
 
   alias Dexterous.Context
   alias Nacreous.Presets
-  alias PurpleChonkyWhale.Tools
+  alias PurpleChonkyWhale.{Tool, Tools}
 
   @moduletag :tmp_dir
 
@@ -27,6 +27,7 @@ defmodule Nacreous.PresetsTest do
 
     assert artifacts.component == Nacreous.Artifacts
     assert artifacts.config[:root] =~ "artifacts"
+    assert %Tool.Env{} = tools.config[:env]
 
     for tool <- Nacreous.Artifacts.Tools.all() do
       assert tool in tools.config[:tools]

@@ -66,4 +66,15 @@ defmodule Clearance.LintTest do
       assert %{verdict: :ok, risk: :low, reasons: []} = Lint.inspect(%{"code" => code})
     end
   end
+
+  test "network risk is exposed as a structured flag, independent of reason text" do
+    assert %{verdict: :ask, flags: %{network?: true}} =
+             Lint.inspect(%{"code" => "curl https://example.com/api"})
+
+    assert %{verdict: :ask, flags: %{network?: false}} =
+             Lint.inspect(%{"code" => "git reset --hard HEAD~1"})
+
+    assert %{verdict: :ok, flags: %{network?: false}} =
+             Lint.inspect(%{"code" => "git status"})
+  end
 end
