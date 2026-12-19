@@ -8,7 +8,7 @@ defmodule PurpleChonkyWhale.LLM.Client do
   points:
 
     * `:"llm/request"` — a *waterfall* run per call over the normalized
-      request (`%{model:, context:, opts:, session_id:, run_id:}`). Listeners
+      request (`%{model:, context:, opts:, session_id:, run_id:, purpose:}`). Listeners
       may rewrite the model, the context or the options, or short-circuit the
       chain.
     * `:"llm/chunk"` — an *emit* per `ReqLLM.StreamChunk` as it flows
@@ -25,6 +25,8 @@ defmodule PurpleChonkyWhale.LLM.Client do
   refused before the backend call (see `PurpleChonkyWhale.TokenMeter`). The
   agent loop persists settled usage as non-model-visible `:"llm/usage"` session
   events for the ledger in `PurpleChonkyWhale.Usage`.
+  Internal summary requests use `purpose: :compaction`: request hooks still
+  run and usage is emitted, but chunks are not emitted as user-facing output.
   """
 
   alias Dexterous.Context
@@ -39,6 +41,8 @@ defmodule PurpleChonkyWhale.LLM.Client do
     :max_input_tokens,
     :max_run_tokens,
     :max_session_tokens,
+    compaction: true,
+    purpose: :agent,
     context_reserve: 4096,
     opts: [],
     backend: ReqLLM
@@ -55,6 +59,8 @@ defmodule PurpleChonkyWhale.LLM.Client do
           context_reserve: non_neg_integer() | nil,
           max_run_tokens: non_neg_integer() | nil,
           max_session_tokens: non_neg_integer() | nil,
+          compaction: boolean() | keyword(),
+          purpose: :agent | :compaction,
           opts: keyword(),
           backend: module()
         }
@@ -65,7 +71,8 @@ defmodule PurpleChonkyWhale.LLM.Client do
           context: ReqLLM.Context.t(),
           opts: keyword(),
           session_id: term(),
-          run_id: String.t() | nil
+          run_id: String.t() | nil,
+          purpose: :agent | :compaction
         }
 
   @request_event :"llm/request"
@@ -138,7 +145,8 @@ defmodule PurpleChonkyWhale.LLM.Client do
       context: to_context(messages),
       opts: Keyword.merge(client.opts, opts),
       session_id: client.session_id,
-      run_id: client.run_id
+      run_id: client.run_id,
+      purpose: client.purpose
     }
     |> then(&Context.waterfall(ctx, @request_event, &1))
   end
@@ -159,7 +167,8 @@ defmodule PurpleChonkyWhale.LLM.Client do
         fn -> nil end,
         fn chunk, acc ->
           enriched = enrich_chunk(chunk, client.session_id, client.run_id)
-          Context.emit(ctx, @chunk_event, enriched)
+          # Summaries are internal state, not an answer to stream into the UI.
+          if client.purpose != :compaction, do: Context.emit(ctx, @chunk_event, enriched)
           {[enriched], acc}
         end,
         fn _acc -> emit_usage(client, stream_usage(response)) end

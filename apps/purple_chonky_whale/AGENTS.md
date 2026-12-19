@@ -82,6 +82,19 @@ temp file).
   step appends a non-model-visible `:"llm/usage"` event; `Usage.for_session/1`
   and `Usage.for_run/2` sum tokens and reported `total_cost`, keeping
   unpriced calls visible.
+- `Compaction` — automatic synchronous context reduction before model steps
+  at 80% of the input ceiling (`LLM` config `:compaction`, `false` disables).
+  Plans retain a recent tail, all system messages and the latest user input;
+  cuts never split tool batches. Summary requests are logged as
+  `context/compaction-start`, run without tools through the normal client and
+  cancellation path, and their usage counts toward run/session budgets.
+  Valid summaries append `context/compaction` checkpoints; `Session.messages/1`
+  projects preserved messages + summary + uncovered tail, including messages
+  arriving during summarization. Raw logs remain intact for Mammatus. Invalid,
+  stale, truncated or non-shrinking summaries never replace context. No input
+  ceiling means no automatic compaction; oversized indivisible inputs still
+  fail the hard guard. Request hooks see `purpose: :compaction`; summary
+  chunks are not emitted to user-facing stream listeners.
 - `Sessions` / `Session` — store handle and the append-only JSONL log
   (`GenServer`). V1 files have a physical header followed by events with
   `seq`/`id`/`parent_id`/`at`; headerless v0 files retain their disk shape.
@@ -179,6 +192,17 @@ temp file).
   timeout, caps output head+tail, normalizes EOL, transcodes OEM-codepage
   bytes, filters host env to an allowlist (explicitly unsetting secrets via
   `false`), and pins `TEMP`/`TMP`/`TMPDIR` to a per-run scratch dir.
+- `Executor.OutputArchive` — session-owned output spooling outside runner
+  scratch directories. AgentLoop supplies the session handle and adds only
+  that session's output directory to readable roots and protected write dirs;
+  explicit grant narrowing still applies. `output/start` / `output/end` log
+  paths, call/run identity, byte counts and exit/timeout/interrupted outcome.
+  Head/tail previews point to UTF-8 files for `read`/`grep` when truncated.
+  A monitored writer survives runner cancellation, preserving received bytes;
+  whole-VM crashes can leave `.raw` files and only a start record. Default
+  archive limit is 64 MiB/call (`env[:max_saved_output_bytes]`), with limits
+  and storage errors explicit. Files persist with the session, without TTL.
+  Direct executors without a session keep preview-only behavior.
 - `Executor.Runtimes.{Shell, PowerShell, Python, Elixir, ElixirSubprocess}` —
   each a `Executor.Runtime`; all but `Elixir` build plans (script content plus
   the `:script` placeholder) for `Runner`, while `Elixir` evaluates in-process

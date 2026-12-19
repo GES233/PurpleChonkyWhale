@@ -56,6 +56,13 @@ defmodule PurpleChonkyWhale.Tools.Executor do
   U+FFFD — tool output is persisted as JSON, which would refuse invalid
   bytes outright.
 
+  Inside an AgentLoop session, output is also archived under the session's
+  `outputs/` directory. Truncated previews include a path for `read`/`grep`;
+  the JSONL keeps references, not the full output. Archives are bounded by
+  trusted `env[:max_saved_output_bytes]` (64 MiB per call by default), with
+  partial archives explicitly labelled. Output files persist with session
+  storage; no automatic expiry is currently applied.
+
   Environment:
 
     * `:shell` — the shell program (name or path), or `{program, args}` where
@@ -103,7 +110,10 @@ defmodule PurpleChonkyWhale.Tools.Executor do
           "with `exit status N` appended on failure; in-process Elixir returns " <>
           "captured IO plus the inspected value. A run is killed after " <>
           "`timeout_ms` (default #{@default_timeout_ms}, capped at #{@max_timeout_ms}) " <>
-          "and the output is capped at `max_output_bytes` (head and tail kept).",
+          "and the output is capped at `max_output_bytes` (head and tail kept). " <>
+          "In a session, omitted output is archived: use read with offset/limit " <>
+          "or grep on the returned path instead of rerunning the command. " <>
+          "An archive limit or storage failure is explicitly reported.",
       parameters: %{
         "type" => "object",
         "properties" => %{

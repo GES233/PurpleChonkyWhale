@@ -62,7 +62,8 @@ defmodule PurpleChonkyWhale.LLMTest do
         context_reserve: 100,
         max_input_tokens: 600,
         max_run_tokens: 500,
-        max_session_tokens: 900
+        max_session_tokens: 900,
+        compaction: [threshold: 0.7]
       )
 
     client =
@@ -80,6 +81,7 @@ defmodule PurpleChonkyWhale.LLMTest do
              max_input_tokens: 600,
              max_run_tokens: 500,
              max_session_tokens: 900,
+             compaction: [threshold: 0.7],
              opts: opts
            } = client
 
@@ -88,7 +90,8 @@ defmodule PurpleChonkyWhale.LLMTest do
           :context_reserve,
           :max_input_tokens,
           :max_run_tokens,
-          :max_session_tokens
+          :max_session_tokens,
+          :compaction
         ] do
       refute Keyword.has_key?(opts, key)
     end

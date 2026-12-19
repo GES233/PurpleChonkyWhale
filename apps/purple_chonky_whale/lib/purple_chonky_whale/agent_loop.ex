@@ -10,7 +10,7 @@ defmodule PurpleChonkyWhale.AgentLoop do
   means logged.
   """
 
-  alias PurpleChonkyWhale.{Session, ToolResult, Tools, Usage}
+  alias PurpleChonkyWhale.{Compaction, Session, ToolResult, Tools, Usage, TokenMeter}
   alias PurpleChonkyWhale.LLM.Client
   alias ReqLLM.Message.ReasoningDetails
   alias ReqLLM.Provider.ChunkAccumulator
@@ -51,7 +51,16 @@ defmodule PurpleChonkyWhale.AgentLoop do
     session_id = Keyword.get(opts, :session_id) || safe_session_id(session)
 
     client = Client.with_context(client, %{session_id: session_id, run_id: run_id})
-    tools = Tools.with_env(tools, %{session_id: session_id, run_id: run_id})
+    output_dir = Session.output_dir(session)
+
+    tools =
+      Tools.with_env(tools, %{
+        session_id: session_id,
+        run_id: run_id,
+        session: session,
+        readable_roots: Enum.uniq([output_dir | List.wrap(tools.env[:readable_roots])]),
+        protected_dirs: Enum.uniq([output_dir | List.wrap(tools.env[:protected_dirs])])
+      })
 
     tracker = :ets.new(:pcw_turn_tracker, [:set, :public])
 
@@ -190,12 +199,127 @@ defmodule PurpleChonkyWhale.AgentLoop do
           )
 
         with :ok <- check_token_budgets(client, session, loop_ctx.run_id),
+             :ok <- compact_context(client, session, loop_ctx, n, 8),
+             :ok <- check_token_budgets(client, session, loop_ctx.run_id),
+             :ok <- check_cancelled(loop_ctx),
              {:ok, response} <-
                Client.stream(client, Session.messages(session), tools: loop_ctx.tool_specs),
              {:ok, classified} <- consume_stream(response, loop_ctx) do
           record_usage(session, classified.usage, loop_ctx, n)
           settle(classified, client, session, tools, max_steps, n, loop_ctx)
         end
+    end
+  end
+
+  # Bound summary work per step. Every pass must shorten the projection; normal
+  # preflight still refuses irreducible inputs rather than dropping history.
+  defp compact_context(_client, _session, _loop_ctx, _step, 0), do: :ok
+
+  defp compact_context(client, session, loop_ctx, step, attempts) do
+    {events, messages} = Session.context_snapshot(session)
+
+    case Compaction.plan(client, events, messages, loop_ctx.tool_specs) do
+      :skip ->
+        :ok
+
+      {:error, _} = error ->
+        error
+
+      {:ok, plan} ->
+        summary_client = %{
+          client
+          | purpose: :compaction,
+            opts:
+              client.opts
+              |> Keyword.drop([:tools, :tool_choice])
+              |> Keyword.put(:max_tokens, plan.max_tokens)
+        }
+
+        with :ok <- check_cancelled(loop_ctx),
+             :ok <- check_token_budgets(client, session, loop_ctx.run_id),
+             {:ok, _} <-
+               Session.append(
+                 session,
+                 :"context/compaction-start",
+                 maybe_put_run_id(
+                   %{
+                     "throughSeq" => plan.through,
+                     "baseId" => plan.base_id,
+                     "request" =>
+                       Enum.map(plan.request, fn message ->
+                         %{
+                           "role" => Atom.to_string(message.role),
+                           "content" => Enum.map(message.content, & &1.text)
+                         }
+                       end),
+                     "maxTokens" => plan.max_tokens
+                   },
+                   loop_ctx.run_id
+                 )
+               ),
+             {:ok, response} <- Client.stream(summary_client, plan.request, tools: []),
+             {:ok, result} <- consume_stream(response, loop_ctx) do
+          if result.usage do
+            Session.append(
+              session,
+              :"llm/usage",
+              maybe_put_run_id(
+                %{
+                  "step" => step,
+                  "purpose" => "compaction",
+                  "usage" => Usage.record(result.usage)
+                },
+                loop_ctx.run_id
+              )
+            )
+          end
+
+          with :ok <- check_cancelled(loop_ctx),
+               :ok <- commit_compaction(session, plan, result, loop_ctx) do
+            compact_context(client, session, loop_ctx, step, attempts - 1)
+          end
+        end
+    end
+  end
+
+  defp commit_compaction(session, plan, result, loop_ctx) do
+    summary = String.trim(result.text || "")
+
+    data =
+      maybe_put_run_id(
+        %{
+          "version" => 1,
+          "throughSeq" => plan.through,
+          "preserveSeqs" => plan.preserve,
+          "baseId" => plan.base_id,
+          "summary" => summary
+        },
+        loop_ctx.run_id
+      )
+
+    # Reject empty, truncated, tool-calling, or over-budget summaries. Session
+    # atomically validates the checkpoint and checks the actual projection shrinks.
+    valid =
+      result.type == :final_answer and
+        result.finish_reason not in [:length, "length", :max_tokens, "max_tokens"] and
+        summary != "" and TokenMeter.estimate_text(summary) <= plan.max_tokens
+
+    if valid do
+      with {:ok, _} <- Session.append(session, :"context/compaction", data),
+           do: :ok
+    else
+      {:error,
+       %{
+         type: :compaction_failed,
+         message: "summary was empty, incomplete, or exceeded its budget"
+       }}
+    end
+  end
+
+  defp check_cancelled(loop_ctx) do
+    case loop_ctx.should_cancel?.() do
+      false -> :ok
+      {:cancel, reason} -> {:error, {:cancelled, reason}}
     end
   end
 
@@ -294,6 +418,7 @@ defmodule PurpleChonkyWhale.AgentLoop do
           {:ok,
            %{
              type: type,
+             finish_reason: finish_reason,
              text: text,
              thinking: thinking,
              reasoning_details: reasoning_details,

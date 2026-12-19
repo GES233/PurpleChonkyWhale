@@ -61,6 +61,11 @@ defmodule PurpleChonkyWhale.LLM do
       configured request `:max_tokens` raises the reserve when it is larger.
     * `:max_run_tokens` / `:max_session_tokens` — optional token budgets
       enforced by the agent loop before each model step.
+    * `:compaction` — `true` (default), `false`, or a keyword list with
+      `:threshold` (0.8), `:keep_ratio` (0.2), `:max_tokens` (2048).
+      The default agent loop summarizes older history before the next model
+      step when estimated input reaches the threshold of the hard input limit.
+      See `PurpleChonkyWhale.Compaction`; direct client calls do not compact.
 
   Consumers `inject: [:llm]` and call `Client.stream/3` or
   `Client.generate/3`; every call publishes the seam's events (see
@@ -78,7 +83,8 @@ defmodule PurpleChonkyWhale.LLM do
     :max_input_tokens,
     :context_reserve,
     :max_run_tokens,
-    :max_session_tokens
+    :max_session_tokens,
+    :compaction
   ]
 
   @impl true
@@ -96,7 +102,8 @@ defmodule PurpleChonkyWhale.LLM do
       max_input_tokens: Keyword.get(meter, :max_input_tokens),
       context_reserve: Keyword.get(meter, :context_reserve, 4096),
       max_run_tokens: Keyword.get(meter, :max_run_tokens),
-      max_session_tokens: Keyword.get(meter, :max_session_tokens)
+      max_session_tokens: Keyword.get(meter, :max_session_tokens),
+      compaction: Keyword.get(meter, :compaction, true)
     }
 
     if is_nil(client.context_window) and is_nil(client.max_input_tokens) do

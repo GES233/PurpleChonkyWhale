@@ -22,6 +22,13 @@ defmodule PurpleChonkyWhale.Session do
       (`thinking`, `reasoning_details`, and `tool_calls` optional)
     * `:"tool/result"` — canonical `%{"message" => toolResult}` or the legacy
       flat `%{tool_call_id, name, output}` payload
+    * `:"context/compaction"` — versioned summary checkpoint with `throughSeq`,
+      `preserveSeqs`, `baseId`, and `summary`. Projection retains designated
+      system/user events, the summary as historical user content, and the
+      uncovered tail. Append validates batch boundaries, checkpoint freshness,
+      preserved instructions and an actual reduction in projected input size.
+      Raw events and media remain intact. `context/compaction-start` records
+      the summarizer request but does not itself change the projection.
 
   Binary image payloads (content parts built with
   `PurpleChonkyWhale.ToolResult.image_part/2`) never enter the log: on append
@@ -71,7 +78,7 @@ defmodule PurpleChonkyWhale.Session do
 
   require Logger
 
-  alias PurpleChonkyWhale.ToolResult
+  alias PurpleChonkyWhale.{Compaction, ToolResult}
   alias Dexterous.Context
 
   @format_version 1
@@ -99,6 +106,9 @@ defmodule PurpleChonkyWhale.Session do
   @spec id(pid()) :: id()
   def id(pid), do: GenServer.call(pid, :id)
 
+  @doc "The per-session directory for durable executor output, separate from scratch files."
+  def output_dir(pid), do: GenServer.call(pid, :output_dir)
+
   @doc "Append an event of `type` with `data`. Returns `{:ok, event}` or `{:error, reason}`."
   @spec append(pid(), atom(), map()) :: {:ok, event()} | {:error, map()}
   def append(pid, type, data) when is_atom(type) and is_map(data) do
@@ -113,7 +123,13 @@ defmodule PurpleChonkyWhale.Session do
   @spec messages(pid()) :: [ReqLLM.Message.t()]
   def messages(pid) do
     {events, dir} = GenServer.call(pid, :projection_source)
-    project_events(events, blob_dir(dir))
+    project_events(Compaction.window(events), blob_dir(dir))
+  end
+
+  @doc "An atomic log snapshot and its compacted model projection for context planning."
+  def context_snapshot(pid) do
+    {events, dir} = GenServer.call(pid, :projection_source)
+    {events, project_events(Compaction.window(events), blob_dir(dir))}
   end
 
   @doc """
@@ -191,8 +207,18 @@ defmodule PurpleChonkyWhale.Session do
     {:reply, state.id, state}
   end
 
+  def handle_call(:output_dir, _from, state) do
+    key = :crypto.hash(:sha256, Path.basename(state.path)) |> Base.encode16(case: :lower)
+    {:reply, Path.join([Path.expand(state.dir), "outputs", key]), state}
+  end
+
   def handle_call({:append, type, data}, _from, state) do
-    case validate_tool_result(type, data, state) do
+    validation =
+      if type == :"context/compaction",
+        do: validate_compaction(state, data),
+        else: validate_tool_result(type, data, state)
+
+    case validation do
       :ok ->
         {event, state} = do_append_event(type, data, state)
         {:reply, {:ok, event}, state}
@@ -271,6 +297,32 @@ defmodule PurpleChonkyWhale.Session do
   end
 
   ## Append
+
+  defp validate_compaction(state, data) do
+    events = Enum.reverse(state.events_rev)
+
+    with :ok <- Compaction.validate(events, data) do
+      before =
+        events
+        |> Compaction.window()
+        |> project_events(blob_dir(state.dir))
+        |> PurpleChonkyWhale.TokenMeter.measure()
+
+      candidate = %{seq: state.next_seq, type: :"context/compaction", data: data}
+
+      after_size =
+        (events ++ [candidate])
+        |> Compaction.window()
+        |> project_events(blob_dir(state.dir))
+        |> PurpleChonkyWhale.TokenMeter.measure()
+
+      if after_size.total < before.total,
+        do: :ok,
+        else:
+          {:error,
+           %{type: :invalid_compaction, message: "compaction must reduce the projected context"}}
+    end
+  end
 
   defp do_append_event(type, data, state) do
     event = %{

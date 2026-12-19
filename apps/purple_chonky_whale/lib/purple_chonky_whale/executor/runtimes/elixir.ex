@@ -56,16 +56,16 @@ defmodule PurpleChonkyWhale.Executor.Runtimes.Elixir do
 
   defp report({:ok, value}, io, ctx) do
     rendered = inspect(value, pretty: true, limit: 50)
-    {:ok, Runner.cap_output(join(io, rendered), ctx.max_output_bytes)}
+    {:ok, Runner.cap_output(join(io, rendered), ctx.max_output_bytes, ctx.env)}
   end
 
   defp report({:error, formatted}, io, ctx) do
-    {:error, Runner.cap_output(join(io, formatted), ctx.max_output_bytes)}
+    {:error, Runner.cap_output(join(io, formatted), ctx.max_output_bytes, ctx.env)}
   end
 
   defp report(:timeout, io, ctx) do
     message = "timed out after #{ctx.timeout_ms}ms; the evaluation was killed"
-    body = String.trim_trailing(io, "\n")
+    body = Runner.cap_output(io, ctx.max_output_bytes, ctx.env)
     {:error, if(body == "", do: message, else: message <> "\n" <> body)}
   end
 

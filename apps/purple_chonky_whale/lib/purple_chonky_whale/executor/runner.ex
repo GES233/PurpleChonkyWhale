@@ -104,6 +104,10 @@ defmodule PurpleChonkyWhale.Executor.Runner do
   processes untouched.
 
   Output is capped: the head and the tail are kept and the middle is
+  archived when `env[:session]` is supplied by AgentLoop (see
+  `Executor.OutputArchive`). The independent writer preserves received bytes
+  on cancellation and records its paths in the session before execution.
+  Without a session the middle is only
   replaced by a byte count, so one runaway process cannot flood the session
   log. Output is expected to be UTF-8; on Windows, bytes that are not are
   transcoded from the OEM codepage (`chcp`'s answer — CP936 on a zh-CN
@@ -263,9 +267,18 @@ defmodule PurpleChonkyWhale.Executor.Runner do
   output policy through this.
   """
   @spec cap_output(binary(), pos_integer()) :: String.t()
-  def cap_output(binary, max_bytes) when is_binary(binary) do
-    fresh() |> absorb(binary, max_bytes) |> body()
+  def cap_output(binary, max_bytes, env \\ %{}) when is_binary(binary) do
+    archive = PurpleChonkyWhale.Executor.OutputArchive.start(env, &decode_archive/1)
+    acc = fresh() |> Map.put(:archive, archive) |> absorb(binary, max_bytes)
+    saved = PurpleChonkyWhale.Executor.OutputArchive.finish(archive, "completed")
+    body(acc) <> archive_note(saved, byte_size(binary) > max_bytes)
   end
+
+  defp decode_archive(bytes), do: bytes |> normalize_eol() |> decode()
+
+  defp archive_note(nil, _), do: ""
+  defp archive_note(%{complete: true}, false), do: ""
+  defp archive_note(saved, _), do: PurpleChonkyWhale.Executor.OutputArchive.note(saved)
 
   ## The run
 
@@ -278,7 +291,9 @@ defmodule PurpleChonkyWhale.Executor.Runner do
         watcher = spawn_watcher(self(), port, os_pid, run_dir)
 
         try do
-          collect(port, os_pid, settled_ref, fresh(), deadline(timeout_ms), timeout_ms, max_bytes)
+          archive = PurpleChonkyWhale.Executor.OutputArchive.start(env, &decode_archive/1)
+          acc = Map.put(fresh(), :archive, archive)
+          collect(port, os_pid, settled_ref, acc, deadline(timeout_ms), timeout_ms, max_bytes)
         after
           disarm_watcher(watcher)
           settled? = Process.delete(settled_ref) == true
@@ -416,7 +431,8 @@ defmodule PurpleChonkyWhale.Executor.Runner do
         acc = drain(port, acc, max_bytes, deadline(0))
         close(port)
         flush(port)
-        {:ok, render(acc, status)}
+        saved = PurpleChonkyWhale.Executor.OutputArchive.finish(acc[:archive], "exit:#{status}")
+        {:ok, render(acc, status) <> archive_note(saved, acc.total > max_bytes)}
 
       {:EXIT, _from, reason} when reason != :normal ->
         exit(reason)
@@ -437,7 +453,11 @@ defmodule PurpleChonkyWhale.Executor.Runner do
     message = "timed out after #{timeout_ms}ms; the command was killed"
     body = acc |> body() |> String.trim_trailing("\n")
 
-    {:error, if(body == "", do: message, else: message <> "\n" <> body)}
+    saved = PurpleChonkyWhale.Executor.OutputArchive.finish(acc[:archive], "timeout")
+
+    {:error,
+     if(body == "", do: message, else: message <> "\n" <> body) <>
+       archive_note(saved, acc.total > max_bytes)}
   end
 
   defp cleanup_unsettled(port, os_pid) do
@@ -615,6 +635,7 @@ defmodule PurpleChonkyWhale.Executor.Runner do
   # the middle: for a failing build the head says what ran and the tail says
   # what broke.
   defp absorb(acc, data, max_bytes) do
+    PurpleChonkyWhale.Executor.OutputArchive.append(acc[:archive], data)
     head_cap = div(max_bytes, 2)
     tail_cap = max_bytes - head_cap
 
