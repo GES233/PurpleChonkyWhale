@@ -17,6 +17,7 @@ defmodule Noctilucent.MixProject do
 
   def application do
     [
+      mod: {Noctilucent.Application, []},
       extra_applications: [:logger]
     ]
   end

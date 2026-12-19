@@ -30,7 +30,9 @@ Apps:
   `in_umbrella: true`. Owns the
   persona presets (`Noctilucent.Presets`: coding / personal / tutor
   compositions of model, session dir, tool set and skill chain), the
-  interactive `Noctilucent.Policy` adapter, and the CLI.
+  interactive `Noctilucent.Policy` adapter, the supervised
+  `Noctilucent.Gateway` / `Noctilucent.Conversation` session service, and
+  the CLI.
 - `apps/nacreous` — the work agent application, same umbrella dependencies plus
   Tamale. Owns the headless `:work` preset (`Nacreous.Presets`), which mounts
   `Clearance.Component` with `Clearance.Asker.DenyAll`, and the `:artifacts`

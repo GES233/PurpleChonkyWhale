@@ -41,19 +41,35 @@ stays generic.
 - `Noctilucent.Host` — the session host: a plain struct + functions (not a
   GenServer) holding one composition (`ctx`, loader, seam handles) and its
   session lifecycle. `start/1` validates cwd (returns `{:error, _}` — never
-  `System.halt`), starts the loader, registers `DexterousHMR` when the
-  descriptor's `hmr?` is set, awaits the seams, builds the system prompt and
-  opens the session (fresh logs are seeded with the persona's system prompt
-  plus the recalled memory as a second `system/message` — recalled memory is
+  `System.halt`), starts the loader (mounting a per-composition `:runs`
+  `AgentRunSupervisor`), registers `DexterousHMR` when the descriptor's
+  `hmr?` is set, awaits the seams, builds the system prompt and opens the
+  session (fresh logs are seeded with the persona's system prompt plus the
+  recalled memory as a second `system/message` — recalled memory is
   model-visible, therefore logged; resumed sessions keep their log
   untouched). `open_session/2` switches/resumes, `start_turn/3` hands a
-  prompt to `AgentRun`, `leases/1` / `revoke_all/1` wrap the policy (also on
+  prompt to `AgentRun`, `close/1` stops runs before retiring the
+  composition, and `leases/1` / `revoke_all/1` wrap the policy (also on
   plain `%{policy: ...}` maps). Front-end concerns are injected: the
   approval asker via `:ask` (default deny-all), render subscriptions via the
   front end's own `Context.on/3` against `host.ctx`.
-- `Noctilucent.CLI` — the terminal REPL (`mix noctilucent`, see
-  `lib/mix/tasks/noctilucent.ex`): a thin front end over `Noctilucent.Host`.
-  Multi-turn over one session log, slash
+- `Noctilucent.Application` / `Noctilucent.Gateway` /
+  `Noctilucent.Conversation` — the supervised conversation service.
+  `Noctilucent.Application` starts `ConversationRegistry` and
+  `ConversationSupervisor` (`:rest_for_one`). `Gateway.open/1` starts or
+  attaches to a `:temporary` `Conversation` keyed by `{home, persona,
+  session}` (trusted in-process API only; a future transport must
+  authenticate). Each `Conversation` owns one `Host` (kept alive by its
+  linked `Conversation.Resources`, which also forwards seam events and
+  retires the composition on exit), serializes client attach/detach, a FIFO
+  submission queue, run monitoring (`AgentRun.Outcomes` supplies the
+  terminal result on `:DOWN`), and single-use approvals. Detaching or EOF
+  never cancels a run or answers an approval; `close/1` cancels and stops.
+- `Noctilucent.CLI` — the terminal client (`mix noctilucent`, see
+  `lib/mix/tasks/noctilucent.ex`), a thin adapter over `Gateway` /
+  `Conversation` split into `CLI.Options` (argv/help), `CLI.Attachments`
+  (`@path` images), `CLI.Renderer` (seam events, approval prompts, usage)
+  and `CLI.Terminal` (stdin loop, subscription switching). Slash
   commands `/quit` `/exit` `/cancel` `/steer` `/reset` `/sessions` `/resume`
   `/log` `/usage` `/grants` `/revoke` `/help`, inline interactive tool approval
   prompts (`[y]` once,
@@ -61,8 +77,9 @@ stays generic.
   inline image attachments via `@path/to/img.png` (truncated trailing
   punctuation is stripped from tokens; corrupt/truncated images are skipped
   with a notice via the read tool's `valid_image_data?/2`). Rendering is
-  driven by seam events (`llm/chunk`, `tools/post-execute`, `tools/todo`,
-  `memory/remember`, `memory/update`, `memory/delete`), not by the loop.
+  driven by forwarded seam events (`llm/chunk`, `tools/post-execute`,
+  `tools/todo`, `memory/remember`, `memory/update`, `memory/delete`), not by
+  the input loop.
 - `examples/image_demo.exs` — one-shot image-reading demo against a live
   provider.
 

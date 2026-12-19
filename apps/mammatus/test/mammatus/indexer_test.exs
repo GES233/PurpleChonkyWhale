@@ -254,7 +254,7 @@ defmodule Mammatus.IndexerTest do
       assert session.title == "eta research session"
       assert session.project == "C:/proj"
 
-      assert {:ok, [hit]} = Query.search(store, "eta")
+      assert {:ok, [_hit]} = Query.search(store, "eta")
 
       assert {:ok, %{rows: [["Read", "/p/eta.pdf"]]}} =
                Query.query(store, "SELECT name, file_path FROM tool_calls")

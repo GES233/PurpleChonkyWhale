@@ -108,6 +108,11 @@ temp file).
   placeholder, never a projection failure). This applies to any event;
   `user/message` attachments ride the optional `"parts"` key and project to
   a multi-part user message.
+  Internal helpers are `Session.Log` (format, replay/recovery and append),
+  `Session.Media` (blob externalization/rehydration), and `Session.Projection`
+  (provider messages and batch ordering). `Session` owns validation, tool-call
+  indexing and persist-before-broadcast/state-update ordering; helpers add no
+  processes, and public projection still runs in the caller.
 - `Presets` — **moved to the `noctilucent` app** (`Noctilucent.Presets`):
   persona compositions are application policy, not kernel. The kernel keeps
   only the conventions the presets rely on: the `:tools` env keys `:cwd`,

@@ -26,7 +26,7 @@ defmodule Noctilucent.Host do
   """
 
   alias Noctilucent.{Policy, Presets}
-  alias PurpleChonkyWhale.{AgentRun, Memory, Session, Sessions, Tools}
+  alias PurpleChonkyWhale.{AgentRun, AgentRunSupervisor, Memory, Session, Sessions, Tools}
   alias Dexterous.Context
 
   defstruct [
@@ -41,6 +41,7 @@ defmodule Noctilucent.Host do
     :tools,
     :memory,
     :policy,
+    :runs,
     :session_id,
     :session,
     vision?: true
@@ -78,14 +79,23 @@ defmodule Noctilucent.Host do
       entries_opts =
         [
           cwd: cwd,
-          llm_opts: if_set(:base_url, Keyword.get(opts, :base_url)),
+          llm_opts:
+            Keyword.merge(
+              Keyword.get(opts, :llm_opts, []),
+              if_set(:base_url, Keyword.get(opts, :base_url))
+            ),
           policy_opts: [ask: Keyword.get(opts, :ask, fn _request -> :deny end)]
         ] ++
           if_set(:home, Keyword.get(opts, :home)) ++
           if_set(:model, Keyword.get(opts, :model))
 
-      {:ok, loader} =
-        DexterousLoader.start_link(ctx, Presets.entries(persona, entries_opts))
+      entries =
+        Presets.entries(persona, entries_opts) ++
+          [
+            %DexterousLoader.Entry{id: :runs, component: AgentRunSupervisor, config: []}
+          ]
+
+      {:ok, loader} = DexterousLoader.start_link(ctx, entries)
 
       # Descriptors whose tool set includes recompile need the HMR loop with
       # this composition's loader registered. DexterousHMR is a named
@@ -113,13 +123,36 @@ defmodule Noctilucent.Host do
         tools: tools,
         memory: await(ctx, :memory),
         policy: await(ctx, :policy),
+        runs: await(ctx, :runs),
         vision?: tools.env[:vision?] != false
       }
 
-      open_session(host, Keyword.get(opts, :session) || fresh_id(persona))
+      case open_session(host, Keyword.get(opts, :session) || fresh_id(persona)) do
+        {:ok, _} = result ->
+          result
+
+        error ->
+          close(host)
+          error
+      end
     else
       {:error, {:invalid_cwd, cwd}}
     end
+  end
+
+  @doc "Stop this host's runs and retire its composition. Clients should detach instead."
+  def close(%__MODULE__{} = host) do
+    # Stop execution before retiring the log it may still need for settlement.
+    safe_stop(fn -> Supervisor.stop(host.runs.sup) end)
+    safe_stop(fn -> DexterousLoader.reconcile(host.loader, []) end)
+    safe_stop(fn -> GenServer.stop(host.loader) end)
+    :ok
+  end
+
+  defp safe_stop(fun) do
+    fun.()
+  catch
+    :exit, _ -> :ok
   end
 
   @doc """
@@ -165,6 +198,7 @@ defmodule Noctilucent.Host do
           {:ok, pid(), String.t()} | {:error, term()}
   def start_turn(%__MODULE__{} = host, text, parts \\ []) do
     AgentRun.start(
+      supervisor: host.runs,
       session: host.session,
       session_id: host.session_id,
       client: host.llm,
