@@ -61,6 +61,16 @@ temp file).
 
 ## Module map
 
+> **Execution core lives in `apps/pcw_core`:** `Tool`, `ToolResult`,
+> `Security.*`, `Sandbox*`, `Executor.{Runner,Collector,Archive,Runtime}`,
+> `Executor.Runtimes.*` and `Tools.{Read,Write,Edit,Glob,Grep,Walk,AtomicFile,Executor}`
+> are compiled by the dependency-free-of-LLMs `:pcw_core` app under their
+> `PurpleChonkyWhale.*` names (see [`../pcw_core/AGENTS.md`](../pcw_core/AGENTS.md)).
+> The remote worker (`Krill`, `Krill.RemoteRunner`, `Krill.Remote.*`) lives in
+> `apps/krill` (see [`../krill/AGENTS.md`](../krill/AGENTS.md)). This app
+> depends on `:pcw_core` and keeps `Session`, `AgentLoop`, `AgentRun`, `LLM`,
+> `MCP`, `Memory`, the `Tools` registry and `Executor.OutputArchive`.
+
 - `PurpleChonkyWhale` — an empty namespace module; `Application` starts the
   default `AgentRunRegistry`, `AgentRunSupervisor` and `AgentRun.Outcomes`.
 - `AgentRun` / `AgentRunSupervisor` — supervised per-execution process and its
@@ -192,13 +202,17 @@ temp file).
   Noctilucent CLI's `@path` attachments) share the same policy.
   `Tools.Walk` is the shared deterministic, symlink-safe, prune-aware walk and
   glob compiler used by `glob`/`grep`; `TodoWrite` also emits `:"tools/todo"`.
-- `Executor.Runner` — port executor: merges stdout/stderr, treats a settled
+- `Executor.Runner` (in `pcw_core`) — port executor (`Runner.run/2` dispatches to
+  `env[:runner]` when set, e.g. `Krill.RemoteRunner`; `Executor.Collector` owns
+  head+tail capping, EOL normalization, OEM-codepage decoding and
+  `Executor.Archive` callbacks): merges stdout/stderr, treats a settled
   process as a result (`exit status N` appended), kills the whole tree on
   timeout, caps output head+tail, normalizes EOL, transcodes OEM-codepage
   bytes, filters host env to an allowlist (explicitly unsetting secrets via
   `false`), and pins `TEMP`/`TMP`/`TMPDIR` to a per-run scratch dir.
-- `Executor.OutputArchive` — session-owned output spooling outside runner
-  scratch directories. AgentLoop supplies the session handle and adds only
+- `Executor.OutputArchive` (here) — session-owned `Executor.Archive`
+  implementation injected by `AgentLoop` as `env[:output_archive]` (without it,
+  `Runner` uses `NullArchive` and keeps preview-only behavior). Adds only
   that session's output directory to readable roots and protected write dirs;
   explicit grant narrowing still applies. `output/start` / `output/end` log
   paths, call/run identity, byte counts and exit/timeout/interrupted outcome.
@@ -207,7 +221,7 @@ temp file).
   whole-VM crashes can leave `.raw` files and only a start record. Default
   archive limit is 64 MiB/call (`env[:max_saved_output_bytes]`), with limits
   and storage errors explicit. Files persist with the session, without TTL.
-  Direct executors without a session keep preview-only behavior.
+  With `Krill.RemoteRunner`, raw chunks stream back to A so archiving stays here.
 - `Executor.Runtimes.{Shell, PowerShell, Python, Elixir, ElixirSubprocess}` —
   each a `Executor.Runtime`; all but `Elixir` build plans (script content plus
   the `:script` placeholder) for `Runner`, while `Elixir` evaluates in-process

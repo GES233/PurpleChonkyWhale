@@ -252,6 +252,7 @@ defmodule Noctilucent.Presets do
     policy_opts = Keyword.get(opts, :policy_opts, [])
     sandbox_opts = Keyword.get(opts, :sandbox_opts, [])
     history_opts = Keyword.get(opts, :history_opts, [])
+    remote = Keyword.get(opts, :remote)
     protected = protected_dirs(home)
 
     sandbox_config =
@@ -282,17 +283,19 @@ defmodule Noctilucent.Presets do
         id: :tools,
         component: Tools,
         config: [
-          tools: descriptor.tools ++ Mammatus.Tools.history_tools(),
+          tools: remote_tools(descriptor.tools, remote) ++ Mammatus.Tools.history_tools(),
           require_grant?: true,
           require_sandbox?: true,
           sandbox: sandbox_config,
-          env: %{
-            cwd: cwd,
-            skill_dirs: skill_dirs(home, persona, cwd),
-            vision?: Cirrus.vision?(model),
-            protected_dirs: protected,
-            allowed_runtimes: PurpleChonkyWhale.Tools.Executor.default_allowed_runtimes()
-          },
+          env:
+            %{
+              cwd: cwd,
+              skill_dirs: skill_dirs(home, persona, cwd, remote != nil),
+              vision?: Cirrus.vision?(model),
+              protected_dirs: protected,
+              allowed_runtimes: PurpleChonkyWhale.Tools.Executor.default_allowed_runtimes()
+            }
+            |> maybe_put_remote(remote),
           mcp_servers: mcp_servers
         ]
       },
@@ -372,8 +375,41 @@ defmodule Noctilucent.Presets do
     end
   end
 
-  defp skill_dirs(home, persona, cwd) do
-    workspace = Enum.map([".agents/skills", ".claude/skills", "skills"], &Path.join(cwd, &1))
+  @remote_tool_map %{
+    Tools.Read => Krill.Remote.Read,
+    Tools.Write => Krill.Remote.Write,
+    Tools.Edit => Krill.Remote.Edit,
+    Tools.Glob => Krill.Remote.Glob,
+    Tools.Grep => Krill.Remote.Grep
+  }
+
+  defp remote_tools(tools, nil), do: tools
+
+  # `recompile` watches local source dirs on A; remote sessions execute and
+  # edit on B, so local HMR is not wired into the tool set.
+  defp remote_tools(tools, _remote) do
+    tools
+    |> Enum.reject(&(&1 == Tools.Recompile))
+    |> Enum.map(&Map.get(@remote_tool_map, &1, &1))
+  end
+
+  defp maybe_put_remote(env, nil), do: env
+
+  defp maybe_put_remote(env, remote) do
+    Map.merge(env, %{
+      remote: remote,
+      runner: Krill.RemoteRunner
+    })
+  end
+
+  defp skill_dirs(home, persona, cwd, remote?) do
+    workspace =
+      if remote? do
+        []
+      else
+        Enum.map([".agents/skills", ".claude/skills", "skills"], &Path.join(cwd, &1))
+      end
+
     persona_dir = Path.join([home, Atom.to_string(persona), "skills"])
 
     global =

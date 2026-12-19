@@ -26,6 +26,8 @@ defmodule PurpleChonkyWhale.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
+      {:pcw_core, in_umbrella: true},
+
       # Framework
       {:dexterous, github: "GES233/Dexterous", sparse: "apps/dexterous", override: true},
       {:dexterous_loader, github: "GES233/Dexterous", sparse: "apps/dexterous_loader"},

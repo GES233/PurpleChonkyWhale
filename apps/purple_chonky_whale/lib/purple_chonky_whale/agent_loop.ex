@@ -58,6 +58,7 @@ defmodule PurpleChonkyWhale.AgentLoop do
         session_id: session_id,
         run_id: run_id,
         session: session,
+        output_archive: PurpleChonkyWhale.Executor.OutputArchive,
         readable_roots: Enum.uniq([output_dir | List.wrap(tools.env[:readable_roots])]),
         protected_dirs: Enum.uniq([output_dir | List.wrap(tools.env[:protected_dirs])])
       })

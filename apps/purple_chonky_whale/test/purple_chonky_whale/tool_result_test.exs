@@ -1,7 +1,7 @@
 defmodule PurpleChonkyWhale.ToolResultTest do
   use ExUnit.Case, async: true
 
-  alias PurpleChonkyWhale.ToolResult
+  alias PurpleChonkyWhale.{Session, ToolResult}
 
   test "a settled subprocess failure remains a successful tool result" do
     result = ToolResult.from_result("c1", "execute", {:ok, "failed\nexit status 1"}, 123)
@@ -28,7 +28,7 @@ defmodule PurpleChonkyWhale.ToolResultTest do
     assert result["details"]["error"] == %{"type" => "denied", "message" => "not allowed"}
     assert [%{"type" => "text", "text" => "not allowed"}] = result["content"]
 
-    projected = ToolResult.to_reqllm(result)
+    projected = project(result)
     assert projected.role == :tool
     assert projected.tool_call_id == "c1"
     assert projected.metadata.is_error == true
@@ -73,11 +73,30 @@ defmodule PurpleChonkyWhale.ToolResultTest do
              %{"type" => "text", "text" => "a png"}
            ] = result["content"]
 
-    projected = ToolResult.to_reqllm(result)
+    projected = project(result)
 
     assert [
              %{type: :image, data: ^png, media_type: "image/png"},
              %{type: :text, text: "a png"}
            ] = projected.content
+  end
+
+  defp project(result) do
+    events = [
+      %{
+        type: :"assistant/message",
+        at: 1,
+        data: %{
+          "content" => "",
+          "tool_calls" => [
+            %{"id" => result["toolCallId"], "name" => result["toolName"], "input" => %{}}
+          ]
+        }
+      },
+      %{type: :"tool/result", at: 2, data: %{"message" => result}}
+    ]
+
+    [_, projected] = Session.Projection.project_events(events, nil)
+    projected
   end
 end

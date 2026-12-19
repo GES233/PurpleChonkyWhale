@@ -18,7 +18,13 @@ defmodule PurpleChonkyWhale.OutputArchiveTest do
       dir: dir,
       cwd: cwd,
       scope: scope,
-      env: %{session: session, cwd: cwd, run_id: "run", tool_call_id: "call"}
+      env: %{
+        session: session,
+        cwd: cwd,
+        run_id: "run",
+        tool_call_id: "call",
+        output_archive: OutputArchive
+      }
     }
   end
 

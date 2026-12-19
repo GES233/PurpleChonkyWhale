@@ -57,6 +57,29 @@ defmodule Noctilucent.PresetsTest do
              Tools.execute(tools, "write", %{"file_path" => "out.txt", "content" => "blocked"})
   end
 
+  test "remote option swaps file tools for proxies, drops recompile and injects RemoteRunner",
+       %{tmp_dir: tmp_dir} do
+    remote = [node: :"krill@127.0.0.1"]
+    entries = Presets.entries(:coding, home: tmp_dir, cwd: "D:/work/proj", remote: remote)
+    tools_config = entry(entries, :tools).config
+    tools = Keyword.fetch!(tools_config, :tools)
+
+    assert Krill.Remote.Read in tools
+    assert Krill.Remote.Write in tools
+    assert Krill.Remote.Edit in tools
+    assert Krill.Remote.Glob in tools
+    assert Krill.Remote.Grep in tools
+    assert Tools.Executor in tools
+    refute Tools.Read in tools
+    refute Tools.Recompile in tools
+
+    env = Keyword.fetch!(tools_config, :env)
+    assert env[:remote] == remote
+    assert env[:runner] == Krill.RemoteRunner
+    assert env[:cwd] == "D:/work/proj"
+    refute Enum.any?(env[:skill_dirs], &String.starts_with?(&1, "D:/work/proj"))
+  end
+
   defp await_binding(ctx, key, attempts \\ 50)
   defp await_binding(_ctx, key, 0), do: raise("#{key} not bound in time")
 

@@ -65,11 +65,21 @@ stays generic.
   submission queue, run monitoring (`AgentRun.Outcomes` supplies the
   terminal result on `:DOWN`), and single-use approvals. Detaching or EOF
   never cancels a run or answers an approval; `close/1` cancels and stops.
+- Remote krill mode (`--remote NODE` / `Host.start(remote: ...)`) — runs the
+  workspace on a krill worker node (B, see `apps/krill/AGENTS.md`). `Host.start/1`
+  handshakes via `Krill.Transport` (`Erpc` over BEAM distribution), skips the
+  local `File.dir?(cwd)` check, resolves relative `--cwd` against B's root and
+  records B's OS/shell in the system prompt. `Presets.entries/2` swaps the
+  five file tools for `Krill.Remote.*` proxies, drops `Recompile` (and skips
+  local HMR registration) and sets `env[:runner] = Krill.RemoteRunner` so
+  `execute` plans run on B while `OutputArchive` stays on A. Clearance
+  approvals, memory, history and session logs stay on A.
 - `Noctilucent.CLI` — the terminal client (`mix noctilucent`, see
   `lib/mix/tasks/noctilucent.ex`), a thin adapter over `Gateway` /
-  `Conversation` split into `CLI.Options` (argv/help), `CLI.Attachments`
-  (`@path` images), `CLI.Renderer` (seam events, approval prompts, usage)
-  and `CLI.Terminal` (stdin loop, subscription switching). Slash
+  `Conversation` split into `CLI.Options` (argv/help, including `--remote
+  NODE`), `CLI.Attachments` (`@path` images), `CLI.Renderer` (seam events,
+  approval prompts, usage) and `CLI.Terminal` (stdin loop, subscription
+  switching). Slash
   commands `/quit` `/exit` `/cancel` `/steer` `/reset` `/sessions` `/resume`
   `/log` `/usage` `/grants` `/revoke` `/help`, inline interactive tool approval
   prompts (`[y]` once,

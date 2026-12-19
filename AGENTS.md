@@ -6,9 +6,23 @@ that file before working in `apps/purple_chonky_whale`.
 
 Apps:
 
-- `apps/purple_chonky_whale` — the agent harness library (kernel + seams +
-  built-in tools). All architecture invariants are documented in its
+- `apps/pcw_core` — the dependency-light execution core of the kernel
+  (`PurpleChonkyWhale.Tool`, `ToolResult`, `Security.{Grant,PathGuard}`,
+  `Sandbox*`, `Executor.{Runner,Collector,Archive,Runtime}`,
+  `Executor.Runtimes.*` and the file/`execute` tools). Starts no processes
+  and has no LLM/MCP deps (only `dexterous`, `codepagex`, `jason`), so both
+  the brain kernel and `krill` can share it. See
+  [`apps/pcw_core/AGENTS.md`](apps/pcw_core/AGENTS.md).
+- `apps/purple_chonky_whale` — the agent harness library (brain kernel +
+  seams; depends on `apps/pcw_core` for the execution core and built-in
+  file/`execute` tools). All architecture invariants are documented in its
   AGENTS.md.
+- `apps/krill` — the standalone krill worker (`Krill`, `Krill.Transport.Erpc`,
+  `Krill.RemoteRunner`, `Krill.Remote.*`, `mix krill`,
+  `MIX_ENV=prod mix release krill`) that runs the `pcw_core` tools on an
+  isolated machine over BEAM distribution (SSH is a future `Krill.Transport`).
+  Depends only on `apps/pcw_core`. See
+  [`apps/krill/AGENTS.md`](apps/krill/AGENTS.md).
 - `apps/clearance` — shared authorization: decides whether a tool call may run
   (auto-allow, TTL leases, one serialized approval prompt) and owns the static
   shell/AST analyzers. Depends on `purple_chonky_whale` for

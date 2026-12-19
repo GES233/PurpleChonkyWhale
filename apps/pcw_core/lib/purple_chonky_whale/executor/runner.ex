@@ -87,10 +87,10 @@ defmodule PurpleChonkyWhale.Executor.Runner do
   This is the executor side of the `execute` tool's seam. Deciding what to
   spawn is each runtime's business (see `PurpleChonkyWhale.Executor.Runtimes`);
   how it runs lives here, once. A composition that needs code to run
-  elsewhere — WSL, over SSH, inside a sandbox — should be able to replace
-  this module without touching the runtimes or the tool surface; a plan is
-  plain data, script content included, so nothing about a run is tied to
-  this machine.
+  elsewhere — a remote node (`env[:runner] = Krill.RemoteRunner`), over
+  SSH, inside a sandbox — swaps the runner without touching the runtimes or
+  the tool surface; a plan is plain data, script content included, so nothing
+  about a run is tied to this machine.
 
   stdout and stderr are merged. A settled process is a *result*, not an
   error: its output comes back, with `exit status N` appended when the
@@ -103,16 +103,14 @@ defmodule PurpleChonkyWhale.Executor.Runner do
   while a child process is still live, while leaving already-settled
   processes untouched.
 
-  Output is capped: the head and the tail are kept and the middle is
-  archived when `env[:session]` is supplied by AgentLoop (see
-  `Executor.OutputArchive`). The independent writer preserves received bytes
-  on cancellation and records its paths in the session before execution.
-  Without a session the middle is only
-  replaced by a byte count, so one runaway process cannot flood the session
-  log. Output is expected to be UTF-8; on Windows, bytes that are not are
-  transcoded from the OEM codepage (`chcp`'s answer — CP936 on a zh-CN
-  machine), and only bytes no interpretation accepts become U+FFFD — tool
-  output is persisted as JSON, which would refuse invalid bytes outright.
+  Output is capped head+tail and accumulated by `Executor.Collector`; when
+  `env[:output_archive]` is supplied (by `AgentLoop` via `Executor.OutputArchive`),
+  omitted bytes are archived on the collecting node. Without an archive the
+  middle is only replaced by a byte count, so one runaway process cannot flood
+  the session log. Output is expected to be UTF-8; on Windows, bytes that are
+  not are transcoded from the OEM codepage (`chcp`'s answer — CP936 on a
+  zh-CN machine), and only bytes no interpretation accepts become U+FFFD —
+  tool output is persisted as JSON, which would refuse invalid bytes outright.
   """
 
   @typedoc """
@@ -136,9 +134,11 @@ defmodule PurpleChonkyWhale.Executor.Runner do
 
   alias Dexterous.Context
   alias PurpleChonkyWhale.Sandbox
+  alias PurpleChonkyWhale.Executor.Collector
 
   @doc """
-  Run a plan and collect its output.
+  Run a plan and collect its output. Dispatches to `env[:runner]` when a
+  remote runner is configured; otherwise runs locally on this node.
 
   The context carries the working directory (`:cwd`), the tool environment
   (`:env` — only allowlisted host variables plus `:env_allowlist` and
@@ -159,6 +159,35 @@ defmodule PurpleChonkyWhale.Executor.Runner do
           max_output_bytes: pos_integer()
         }) :: {:ok, String.t()} | {:error, String.t()}
   def run(plan, ctx) do
+    case ctx.env[:runner] do
+      nil -> run_local(plan, ctx)
+      __MODULE__ -> run_local(plan, ctx)
+      remote -> remote.run(plan, ctx)
+    end
+  end
+
+  @doc """
+  Return `true` when `env[:runner]` spawns on this node (the default), or
+  `false` for a remote runner such as `Krill.RemoteRunner`.
+  """
+  @spec local?(map() | keyword()) :: boolean()
+  def local?(env) do
+    case env[:runner] do
+      nil ->
+        true
+
+      __MODULE__ ->
+        true
+
+      mod when is_atom(mod) ->
+        Code.ensure_loaded?(mod) and function_exported?(mod, :local?, 0) and mod.local?()
+
+      _other ->
+        false
+    end
+  end
+
+  defp run_local(plan, ctx) do
     with {:ok, sandbox, env} <- resolve_sandbox(ctx.env),
          {:ok, plan, run_dir, tmp_dir} <- materialize(plan) do
       try do
@@ -268,17 +297,8 @@ defmodule PurpleChonkyWhale.Executor.Runner do
   """
   @spec cap_output(binary(), pos_integer()) :: String.t()
   def cap_output(binary, max_bytes, env \\ %{}) when is_binary(binary) do
-    archive = PurpleChonkyWhale.Executor.OutputArchive.start(env, &decode_archive/1)
-    acc = fresh() |> Map.put(:archive, archive) |> absorb(binary, max_bytes)
-    saved = PurpleChonkyWhale.Executor.OutputArchive.finish(archive, "completed")
-    body(acc) <> archive_note(saved, byte_size(binary) > max_bytes)
+    Collector.cap_output(binary, max_bytes, env)
   end
-
-  defp decode_archive(bytes), do: bytes |> normalize_eol() |> decode()
-
-  defp archive_note(nil, _), do: ""
-  defp archive_note(%{complete: true}, false), do: ""
-  defp archive_note(saved, _), do: PurpleChonkyWhale.Executor.OutputArchive.note(saved)
 
   ## The run
 
@@ -291,8 +311,7 @@ defmodule PurpleChonkyWhale.Executor.Runner do
         watcher = spawn_watcher(self(), port, os_pid, run_dir)
 
         try do
-          archive = PurpleChonkyWhale.Executor.OutputArchive.start(env, &decode_archive/1)
-          acc = Map.put(fresh(), :archive, archive)
+          acc = Collector.start(env)
           collect(port, os_pid, settled_ref, acc, deadline(timeout_ms), timeout_ms, max_bytes)
         after
           disarm_watcher(watcher)
@@ -406,8 +425,6 @@ defmodule PurpleChonkyWhale.Executor.Runner do
 
   ## Collecting the output
 
-  defp fresh, do: %{head: "", tail: "", total: 0}
-
   defp collect(port, os_pid, settled_ref, acc, deadline_at, timeout_ms, max_bytes) do
     remaining = max(deadline_at - System.monotonic_time(:millisecond), 0)
 
@@ -417,7 +434,7 @@ defmodule PurpleChonkyWhale.Executor.Runner do
           port,
           os_pid,
           settled_ref,
-          absorb(acc, data, max_bytes),
+          Collector.absorb(acc, data, max_bytes),
           deadline_at,
           timeout_ms,
           max_bytes
@@ -431,8 +448,7 @@ defmodule PurpleChonkyWhale.Executor.Runner do
         acc = drain(port, acc, max_bytes, deadline(0))
         close(port)
         flush(port)
-        saved = PurpleChonkyWhale.Executor.OutputArchive.finish(acc[:archive], "exit:#{status}")
-        {:ok, render(acc, status) <> archive_note(saved, acc.total > max_bytes)}
+        Collector.ok(acc, status, max_bytes)
 
       {:EXIT, _from, reason} when reason != :normal ->
         exit(reason)
@@ -449,15 +465,7 @@ defmodule PurpleChonkyWhale.Executor.Runner do
     acc = drain(port, acc, max_bytes, deadline(@kill_grace_ms))
     close(port)
     flush(port)
-
-    message = "timed out after #{timeout_ms}ms; the command was killed"
-    body = acc |> body() |> String.trim_trailing("\n")
-
-    saved = PurpleChonkyWhale.Executor.OutputArchive.finish(acc[:archive], "timeout")
-
-    {:error,
-     if(body == "", do: message, else: message <> "\n" <> body) <>
-       archive_note(saved, acc.total > max_bytes)}
+    Collector.timeout(acc, timeout_ms, max_bytes)
   end
 
   defp cleanup_unsettled(port, os_pid) do
@@ -606,8 +614,11 @@ defmodule PurpleChonkyWhale.Executor.Runner do
     remaining = max(deadline_at - System.monotonic_time(:millisecond), 0)
 
     receive do
-      {^port, {:data, data}} -> drain(port, absorb(acc, data, max_bytes), max_bytes, deadline_at)
-      {^port, {:exit_status, _status}} -> acc
+      {^port, {:data, data}} ->
+        drain(port, Collector.absorb(acc, data, max_bytes), max_bytes, deadline_at)
+
+      {^port, {:exit_status, _status}} ->
+        acc
     after
       remaining -> acc
     end
@@ -629,174 +640,6 @@ defmodule PurpleChonkyWhale.Executor.Runner do
     ArgumentError -> :ok
   end
 
-  ## The output, capped and scrubbed
-
-  # Keep the first and the last `max_bytes` bytes, counting what fell out of
-  # the middle: for a failing build the head says what ran and the tail says
-  # what broke.
-  defp absorb(acc, data, max_bytes) do
-    PurpleChonkyWhale.Executor.OutputArchive.append(acc[:archive], data)
-    head_cap = div(max_bytes, 2)
-    tail_cap = max_bytes - head_cap
-
-    acc
-    |> Map.update!(:total, &(&1 + byte_size(data)))
-    |> fill_head(data, head_cap, tail_cap)
-  end
-
-  # Fill the head window, then everything past it overflows into the tail.
-  defp fill_head(acc, data, head_cap, tail_cap) do
-    space = head_cap - byte_size(acc.head)
-
-    cond do
-      space <= 0 ->
-        push_tail(acc, data, tail_cap)
-
-      byte_size(data) <= space ->
-        %{acc | head: acc.head <> data}
-
-      true ->
-        <<fill::binary-size(^space), rest::binary>> = data
-        push_tail(%{acc | head: acc.head <> fill}, rest, tail_cap)
-    end
-  end
-
-  defp push_tail(acc, data, tail_cap) do
-    combined = acc.tail <> data
-    size = byte_size(combined)
-
-    tail =
-      if size > tail_cap, do: binary_part(combined, size - tail_cap, tail_cap), else: combined
-
-    %{acc | tail: tail}
-  end
-
-  defp body(%{head: "", tail: ""}), do: ""
-
-  defp body(acc) do
-    # The head and the tail were kept verbatim; only the elided middle is
-    # synthesized. When nothing was dropped the elision is empty and the two
-    # halves join with no separator, so the output comes back byte for byte.
-    omitted = acc.total - byte_size(acc.head <> acc.tail)
-    elision = if omitted > 0, do: elision_marker(omitted, acc.head), else: ""
-
-    (acc.head <> elision <> acc.tail)
-    |> normalize_eol()
-    |> decode()
-    |> String.trim_trailing("\n")
-  end
-
-  # The marker sits on its own line, so it never glues onto the text before it
-  # (there is no such text when the head is empty).
-  defp elision_marker(omitted, ""), do: "... (#{omitted} bytes omitted) ...\n"
-  defp elision_marker(omitted, _head), do: "\n... (#{omitted} bytes omitted) ...\n"
-
-  defp normalize_eol(text), do: String.replace(text, "\r\n", "\n")
-
-  # Tool output is persisted as JSON, so it must be valid UTF-8 — but a
-  # console program does not necessarily write UTF-8: on Windows it writes
-  # in the OEM codepage (`chcp`'s answer; CP936 on a zh-CN machine, CP437
-  # on a Western one). Valid UTF-8 passes through untouched; anything else
-  # is transcoded from the system codepage when one is known, and only
-  # bytes that no interpretation accepts become U+FFFD.
-  defp decode(binary), do: decode_as(binary, fallback_encoding())
-
   @doc false
-  # The decoding decision with the codepage given explicitly — kept public
-  # so the test suite can exercise pages this machine does not use.
-  def decode_as(binary, encoding) do
-    if String.valid?(binary), do: binary, else: transcode(binary, encoding)
-  end
-
-  defp transcode(binary, nil), do: scrub(binary)
-
-  defp transcode(binary, encoding) do
-    # use_utf_replacement replaces a byte no mapping accepts with U+FFFD
-    # and carries on, so this never fails.
-    Codepagex.to_string!(binary, encoding, Codepagex.use_utf_replacement())
-  end
-
-  # The fallback is the OEM codepage, asked of `chcp` once and cached. POSIX
-  # locales other than UTF-8 are legacy enough that scrubbing is the honest
-  # answer there.
-  defp fallback_encoding do
-    case :os.type() do
-      {:win32, _} -> cached(:codepage, &detect_codepage/0)
-      _posix -> nil
-    end
-  end
-
-  defp cached(key, fun) do
-    case :persistent_term.get({__MODULE__, key}, :unknown) do
-      :unknown ->
-        value = fun.()
-        :persistent_term.put({__MODULE__, key}, value)
-        value
-
-      value ->
-        value
-    end
-  end
-
-  # `chcp` prints the active code page, localized ("Active code page: 936" /
-  # "活动代码页: 936") — the digits are the reliable part. A page with no
-  # compiled table (65001/UTF-8 among them) means no transcoding.
-  defp detect_codepage do
-    with exe when is_binary(exe) <-
-           System.find_executable("chcp.com") || System.find_executable("chcp"),
-         {output, 0} <- System.cmd(exe, [], stderr_to_stdout: true),
-         [digits] <- Regex.run(~r/\d+/, output),
-         {number, ""} <- Integer.parse(digits) do
-      codepage_name(number)
-    else
-      _other -> nil
-    end
-  rescue
-    _exception -> nil
-  end
-
-  defp codepage_name(number) do
-    Enum.find(
-      ["VENDORS/MICSFT/WINDOWS/CP#{number}", "VENDORS/MICSFT/PC/CP#{number}"],
-      &(&1 in compiled_codepages())
-    )
-  end
-
-  defp compiled_codepages, do: cached(:codepages, &Codepagex.encoding_list/0)
-
-  # The last resort for bytes no interpretation accepts. Both error kinds
-  # consume one offending byte and carry on — `:incomplete` is not treated
-  # as "the end", because the byte stream can be spliced mid-character where
-  # the head meets the tail, and stopping there would drop the tail.
-  defp scrub(binary), do: binary |> scrub([]) |> IO.iodata_to_binary()
-
-  defp scrub(<<>>, acc), do: Enum.reverse(acc)
-
-  defp scrub(binary, acc) do
-    case :unicode.characters_to_binary(binary, :utf8, :utf8) do
-      converted when is_binary(converted) ->
-        Enum.reverse([converted | acc])
-
-      {:incomplete, converted, <<_bad, rest::binary>>} ->
-        scrub(rest, ["\uFFFD", converted | acc])
-
-      {:error, converted, <<_bad, rest::binary>>} ->
-        scrub(rest, ["\uFFFD", converted | acc])
-
-      {:incomplete, converted, <<>>} ->
-        Enum.reverse([converted | acc])
-
-      {:error, converted, <<>>} ->
-        Enum.reverse([converted | acc])
-    end
-  end
-
-  ## Rendering
-
-  defp render(acc, status), do: settle(body(acc), status)
-
-  defp settle("", 0), do: "(no output)"
-  defp settle(text, 0), do: text
-  defp settle("", status), do: "exit status #{status}"
-  defp settle(text, status), do: text <> "\nexit status #{status}"
+  def decode_as(binary, encoding), do: Collector.decode_as(binary, encoding)
 end

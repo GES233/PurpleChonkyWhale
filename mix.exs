@@ -10,6 +10,9 @@ defmodule PurpleChonkyWhaleUmbrella.MixProject do
       releases: [
         noctilucent: [
           applications: [noctilucent: :permanent]
+        ],
+        krill: [
+          applications: [krill: :permanent]
         ]
       ],
       deps: []

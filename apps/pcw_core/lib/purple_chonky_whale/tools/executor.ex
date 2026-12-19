@@ -84,15 +84,16 @@ defmodule PurpleChonkyWhale.Tools.Executor do
 
   Deciding *what* to run is the tool surface and the runtimes
   (`PurpleChonkyWhale.Executor.Runtimes`); *how* a subprocess runs is
-  `PurpleChonkyWhale.Executor.Runner`, a local port executor. A composition
-  that needs code to run elsewhere — WSL, over SSH, inside a sandbox —
-  should be able to replace the runner without touching the tool surface.
-  Today only the local runner exists; the split is the opening.
+  `PurpleChonkyWhale.Executor.Runner`, a local port executor. When
+  `env[:runner]` is remote (`Krill.RemoteRunner`), runtime discovery, plan
+  construction and execution all happen on the remote node while output
+  collection and archiving stay on the brain node.
   """
 
   @behaviour PurpleChonkyWhale.Tool
 
   alias PurpleChonkyWhale.Tool
+  alias PurpleChonkyWhale.Executor.Runner
 
   @impl true
   def capabilities, do: [:exec]
@@ -147,10 +148,25 @@ defmodule PurpleChonkyWhale.Tools.Executor do
   def execute(%{"code" => code} = args, env) when is_binary(code) do
     env = normalize_env(env)
 
-    with :ok <- validate(code),
+    if Runner.local?(env) do
+      execute_local(args, env)
+    else
+      # Runtime/program discovery (`bash`, `python`, …) and cwd authorization
+      # belong on the executing node, not on the brain node.
+      env[:runner].run_tool(__MODULE__, args, env)
+    end
+  end
+
+  def execute(_args, _env), do: {:error, "code is a required string"}
+
+  @doc false
+  # Runs on the node that owns the filesystem and subprocesses (A in local
+  # mode, B in remote mode).
+  def execute_local(args, env) do
+    with :ok <- validate(args["code"]),
          {:ok, cwd} <- working_dir(args, env),
          {:ok, runtime} <- runtime(args, env) do
-      runtime.run(code, %{
+      runtime.run(args["code"], %{
         cwd: cwd,
         env: env,
         timeout_ms: timeout_ms(args, env),
@@ -158,8 +174,6 @@ defmodule PurpleChonkyWhale.Tools.Executor do
       })
     end
   end
-
-  def execute(_args, _env), do: {:error, "code is a required string"}
 
   ## The call's knobs
 

@@ -7,6 +7,7 @@ defmodule PurpleChonkyWhale.Session.Projection do
 
   alias PurpleChonkyWhale.ToolResult
   alias PurpleChonkyWhale.Session.Media
+  alias ReqLLM.Message.ContentPart
 
   def project_events(events, blob_dir) do
     {messages_rev, batch} =
@@ -34,7 +35,7 @@ defmodule PurpleChonkyWhale.Session.Projection do
       batch = %{batch | results: results}
 
       if Enum.all?(batch.ids, &Map.has_key?(results, &1)) do
-        out = emit(out, Enum.map(batch.ids, &ToolResult.to_reqllm(results[&1])))
+        out = emit(out, Enum.map(batch.ids, &to_reqllm(results[&1])))
 
         batch.deferred
         |> Enum.reverse()
@@ -183,6 +184,28 @@ defmodule PurpleChonkyWhale.Session.Projection do
     String.to_existing_atom(provider)
   rescue
     ArgumentError -> nil
+  end
+
+  # Project a canonical toolResult map to ReqLLM's tool-role message.
+  defp to_reqllm(message) do
+    content =
+      Enum.map(message["content"] || [], fn
+        %{"type" => "text", "text" => text} -> ContentPart.text(text)
+        %{"type" => "image", "data" => data} = part -> image_content_part(part, data)
+        %{"text" => text} -> ContentPart.text(text)
+        other -> ContentPart.text(Jason.encode!(other))
+      end)
+
+    ReqLLM.Context.tool_result_message(
+      message["toolName"],
+      message["toolCallId"],
+      content,
+      %{is_error: message["isError"]}
+    )
+  end
+
+  defp image_content_part(part, data) do
+    ContentPart.image(data, part["mediaType"] || "image/png")
   end
 
   defp canonical_result(%{"message" => %{"role" => "toolResult"}} = data, _at),

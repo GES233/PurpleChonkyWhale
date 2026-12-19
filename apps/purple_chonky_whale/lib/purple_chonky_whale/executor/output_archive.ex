@@ -22,9 +22,11 @@ defmodule PurpleChonkyWhale.Executor.OutputArchive do
   """
 
   use GenServer
+  @behaviour PurpleChonkyWhale.Executor.Archive
   alias PurpleChonkyWhale.Session
   @default_limit 64 * 1024 * 1024
 
+  @impl PurpleChonkyWhale.Executor.Archive
   def start(env, decode) do
     if is_pid(env[:session]) do
       limit = env[:max_saved_output_bytes] || @default_limit
@@ -40,13 +42,16 @@ defmodule PurpleChonkyWhale.Executor.OutputArchive do
     end
   end
 
+  @impl PurpleChonkyWhale.Executor.Archive
   def append(pid, bytes) when is_pid(pid), do: safe_call(pid, {:append, bytes})
   def append(_, _), do: :ok
 
+  @impl PurpleChonkyWhale.Executor.Archive
   def finish(pid, outcome) when is_pid(pid), do: safe_call(pid, {:finish, outcome})
   def finish(nil, _), do: nil
   def finish({:unavailable, reason}, _), do: %{error: reason}
 
+  @impl PurpleChonkyWhale.Executor.Archive
   def note(nil), do: ""
   def note(%{error: reason}), do: "\n[Output archive unavailable: #{inspect(reason)}]"
 

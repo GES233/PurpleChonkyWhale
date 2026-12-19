@@ -30,6 +30,14 @@ defmodule Noctilucent.CLITest do
     assert config.cwd == "/tmp"
   end
 
+  test "parses --remote into a krill node target" do
+    assert {:ok, config} = CLI.parse_args([])
+    assert config.remote == nil
+
+    assert {:ok, config} = CLI.parse_args(["--remote", "krill@192.168.137.2"])
+    assert config.remote == [node: :"krill@192.168.137.2"]
+  end
+
   test "--help short-circuits" do
     assert {:ok, %{help: true}} = CLI.parse_args(["--help"])
   end

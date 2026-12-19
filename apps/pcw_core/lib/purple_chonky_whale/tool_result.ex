@@ -1,11 +1,12 @@
 defmodule PurpleChonkyWhale.ToolResult do
   @moduledoc """
-  Provider-neutral tool results and their ReqLLM projection.
+  Provider-neutral tool results.
 
   Tool modules keep the Elixir `{:ok, output}` / `{:error, reason}` contract.
   This module performs the one boundary conversion into the durable message
   shape: model-visible `content`, machine/UI `details`, and an `isError` flag
   that describes tool settlement rather than a subprocess's exit status.
+  Projection into provider messages lives in `PurpleChonkyWhale.Session.Projection`.
 
   `output` is normally any JSON-encodable term (wrapped as one text part), or
   `{:parts, parts}` for multi-part results — parts built with `text_part/1`
@@ -15,8 +16,6 @@ defmodule PurpleChonkyWhale.ToolResult do
   Legacy flat `tool/result` payloads are normalized in memory during replay;
   their disk representation is not rewritten.
   """
-
-  alias ReqLLM.Message.ContentPart
 
   @type message :: %{
           String.t() => term()
@@ -112,29 +111,6 @@ defmodule PurpleChonkyWhale.ToolResult do
   def call_id(%{"message" => %{"toolCallId" => id}}), do: id
   def call_id(%{"tool_call_id" => id}), do: id
   def call_id(_data), do: nil
-
-  @doc "Project a canonical result to ReqLLM's tool-role message."
-  @spec to_reqllm(message()) :: ReqLLM.Message.t()
-  def to_reqllm(message) do
-    content =
-      Enum.map(message["content"] || [], fn
-        %{"type" => "text", "text" => text} -> ContentPart.text(text)
-        %{"type" => "image", "data" => data} = part -> image_content_part(part, data)
-        %{"text" => text} -> ContentPart.text(text)
-        other -> ContentPart.text(encode_output(other))
-      end)
-
-    ReqLLM.Context.tool_result_message(
-      message["toolName"],
-      message["toolCallId"],
-      content,
-      %{is_error: message["isError"]}
-    )
-  end
-
-  defp image_content_part(part, data) do
-    ContentPart.image(data, part["mediaType"] || "image/png")
-  end
 
   defp normalize({:ok, {:parts, parts}}) when is_list(parts), do: {false, parts, %{}}
 

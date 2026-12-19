@@ -55,7 +55,11 @@ defmodule Noctilucent.Host do
   Options:
 
     * `:persona` (required) — a name known to `Noctilucent.Presets`
-    * `:cwd` — working directory (default `File.cwd!()`); must exist
+    * `:cwd` — working directory (default `File.cwd!()`, or the krill node's
+      workspace root when `:remote` is set); must exist on the target machine
+    * `:remote` — optional krill target (e.g. `[node: :"krill@192.168.137.2"]`);
+      file tools and `execute` run on that node, while session logs, memory,
+      approvals and output archives stay here
     * `:home`, `:model`, `:base_url` — passed through to the composition
     * `:session` — open or resume this session id (default: a fresh
       `<persona>-<random>` id)
@@ -70,10 +74,8 @@ defmodule Noctilucent.Host do
   @spec start(keyword()) :: {:ok, t()} | {:error, term()}
   def start(opts) do
     persona = Keyword.fetch!(opts, :persona)
-    launch_cwd = File.cwd!()
-    cwd = Path.expand(Keyword.get(opts, :cwd) || launch_cwd, launch_cwd)
 
-    if File.dir?(cwd) do
+    with {:ok, remote, cwd, remote_info} <- resolve_workspace(opts) do
       ctx = Keyword.get(opts, :ctx) || Dexterous.root()
 
       entries_opts =
@@ -87,7 +89,8 @@ defmodule Noctilucent.Host do
           policy_opts: [ask: Keyword.get(opts, :ask, fn _request -> :deny end)]
         ] ++
           if_set(:home, Keyword.get(opts, :home)) ++
-          if_set(:model, Keyword.get(opts, :model))
+          if_set(:model, Keyword.get(opts, :model)) ++
+          if_set(:remote, remote)
 
       entries =
         Presets.entries(persona, entries_opts) ++
@@ -99,8 +102,9 @@ defmodule Noctilucent.Host do
 
       # Descriptors whose tool set includes recompile need the HMR loop with
       # this composition's loader registered. DexterousHMR is a named
-      # singleton, so repeated starts are tolerated.
-      if Presets.descriptor(persona).hmr? do
+      # singleton, so repeated starts are tolerated. Remote sessions edit code
+      # on the krill node and do not mount `recompile`.
+      if is_nil(remote) and Presets.descriptor(persona).hmr? do
         case DexterousHMR.start_link() do
           {:ok, _} -> :ok
           {:error, {:already_started, _}} -> :ok
@@ -116,7 +120,9 @@ defmodule Noctilucent.Host do
         loader: loader,
         persona: persona,
         cwd: cwd,
-        system: Presets.system_prompt(persona, cwd: cwd) <> skill_section(tools),
+        system:
+          Presets.system_prompt(persona, cwd: cwd) <>
+            remote_section(remote, remote_info) <> skill_section(tools),
         llm: await(ctx, :llm),
         sessions: await(ctx, :sessions),
         sandbox: await(ctx, :sandbox),
@@ -135,8 +141,6 @@ defmodule Noctilucent.Host do
           close(host)
           error
       end
-    else
-      {:error, {:invalid_cwd, cwd}}
     end
   end
 
@@ -241,7 +245,54 @@ defmodule Noctilucent.Host do
     "cannot read #{path}: #{:file.format_error(reason)}"
   end
 
+  def describe_open_error({:remote_unavailable, message}) do
+    "cannot reach remote environment: #{message}"
+  end
+
   def describe_open_error(other), do: inspect(other)
+
+  defp resolve_workspace(opts) do
+    launch_cwd = File.cwd!()
+
+    case Keyword.get(opts, :remote) do
+      nil ->
+        cwd = Path.expand(Keyword.get(opts, :cwd) || launch_cwd, launch_cwd)
+        if File.dir?(cwd), do: {:ok, nil, cwd, nil}, else: {:error, {:invalid_cwd, cwd}}
+
+      remote ->
+        remote = if is_map(remote), do: Map.to_list(remote), else: remote
+        transport = Keyword.get(remote, :transport, Krill.Transport.Erpc)
+
+        with {:ok, remote} <- transport.connect(remote),
+             {:ok, info} <- transport.info(remote) do
+          cwd = remote_cwd(opts[:cwd], info.cwd)
+          {:ok, Keyword.put(remote, :encoding, info[:encoding]), cwd, info}
+        else
+          {:error, message} -> {:error, {:remote_unavailable, message}}
+        end
+    end
+  end
+
+  # Relative cwd arguments resolve against B's workspace root, never A's
+  # process cwd (which may even be a different OS).
+  defp remote_cwd(nil, root), do: root
+
+  defp remote_cwd(given, root) do
+    if absolute_on_target?(given), do: given, else: Path.join(root, given)
+  end
+
+  defp absolute_on_target?(path) do
+    String.starts_with?(path, ["/", "\\\\"]) or Regex.match?(~r/^[a-zA-Z]:[\\\/]/, path)
+  end
+
+  defp remote_section(nil, _info), do: ""
+
+  defp remote_section(remote, info) do
+    node = Keyword.get(remote, :node, "remote")
+
+    "\n\nThe workspace #{info.cwd} is on remote krill node #{node} (OS: #{inspect(info.os)}). " <>
+      "#{info.shell} All file tools and execute run on that node against its filesystem."
+  end
 
   defp if_set(_key, nil), do: []
   defp if_set(key, value), do: [{key, value}]

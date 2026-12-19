@@ -9,6 +9,7 @@ defmodule Noctilucent.CLI.Options do
     session: :string,
     cwd: :string,
     home: :string,
+    remote: :string,
     help: :boolean
   ]
   @aliases [p: :persona, m: :model, s: :session, c: :cwd, h: :help]
@@ -53,7 +54,8 @@ defmodule Noctilucent.CLI.Options do
              base_url: opts[:base_url],
              session: opts[:session],
              cwd: opts[:cwd],
-             home: opts[:home]
+             home: opts[:home],
+             remote: parse_remote(opts[:remote])
            }}
         end
     end
@@ -71,6 +73,9 @@ defmodule Noctilucent.CLI.Options do
     end
   end
 
+  defp parse_remote(nil), do: nil
+  defp parse_remote(node) when is_binary(node), do: [node: String.to_atom(node)]
+
   def commands_help do
     Enum.map_join(@commands, "\n", fn {cmd, doc} ->
       "  #{String.pad_trailing(cmd, 14)} #{doc}"
@@ -86,8 +91,9 @@ defmodule Noctilucent.CLI.Options do
       --model, -m SPEC     ReqLLM model spec (default: the persona's)
       --base-url URL       custom provider endpoint (relays)
       --session, -s ID     open or resume session ID
-      --cwd, -c PATH       working directory (default: current)
+      --cwd, -c PATH       working directory (default: current, or krill root)
       --home PATH          persona state home (default: ~/.pcw)
+      --remote NODE        run file tools and execute on krill NODE (BEAM dist)
       --help, -h           show this help
 
     Commands while chatting:
