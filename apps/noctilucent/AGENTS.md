@@ -80,7 +80,8 @@ stays generic.
   NODE`), `CLI.Attachments` (`@path` images), `CLI.Renderer` (seam events,
   approval prompts, usage) and `CLI.Terminal` (stdin loop, subscription
   switching). Slash
-  commands `/quit` `/exit` `/cancel` `/steer` `/reset` `/sessions` `/resume`
+  commands `/quit` `/exit` `/cancel` `/steer` `/compact` (optional prompt adds
+  summary focus instructions) `/reset` `/sessions` `/resume`
   `/log` `/usage` `/grants` `/revoke` `/help`, inline interactive tool approval
   prompts (`[y]` once,
   `[l]` 15m capability lease, `[n]` deny), and

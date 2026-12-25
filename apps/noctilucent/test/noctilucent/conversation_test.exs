@@ -2,7 +2,7 @@ defmodule Noctilucent.ConversationTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureIO
   alias Noctilucent.{CLI, Conversation, Gateway}
-  alias PurpleChonkyWhale.AgentRun
+  alias PurpleChonkyWhale.{AgentRun, Session}
   @moduletag :tmp_dir
 
   defmodule Backend do
@@ -36,6 +36,10 @@ defmodule Noctilucent.ConversationTest do
             ]
 
           {:text, text} ->
+            [ReqLLM.StreamChunk.text(text)]
+
+          {:summary, test, text} ->
+            send(test, {:summary_request, context})
             [ReqLLM.StreamChunk.text(text)]
         end
 
@@ -302,6 +306,97 @@ defmodule Noctilucent.ConversationTest do
     on_exit(fn -> if Process.alive?(reopened), do: Conversation.close(reopened) end)
     assert {:ok, ^event} = Conversation.notify(reopened, "agent", "message-1", "report")
     assert Conversation.snapshot(reopened).run_id == nil
+  end
+
+  test "Conversation.compact compacts with a prompt and rejects busy state", ctx do
+    test = self()
+    server = open_compact_server(ctx)
+    seed_compact_history(server)
+    {:ok, _} = Conversation.attach(server)
+
+    Agent.update(ctx.script, fn _ -> [{:block, test}] end)
+    {:ok, {:started, _}} = Conversation.submit(server, "keep me busy")
+    assert_receive {:model_waiting, worker}, 2000
+    assert {:error, :busy} = Conversation.compact(server, nil)
+    send(worker, :release)
+    assert_receive {:conversation, ^server, {:finished, _, {:ok, _}}}, 2000
+
+    Agent.update(ctx.script, fn _ -> [{:summary, test, "Gamma summary"}] end)
+    assert :ok = Conversation.compact(server, "Focus on gamma")
+    assert_receive {:conversation, ^server, {:compacted, {:ok, :compacted}}}, 3000
+    assert_receive {:summary_request, summary_context}
+    assert system_prompt_text(summary_context) =~ "Focus on gamma"
+
+    checkpoint =
+      Enum.find(Conversation.history(server), &(&1.type == :"context/compaction"))
+
+    assert checkpoint.data["summary"] == "Gamma summary"
+    assert Conversation.snapshot(server).phase == :idle
+  end
+
+  test "terminal /compact passes an optional prompt and prints the result", ctx do
+    test = self()
+    server = open_compact_server(ctx)
+    seed_compact_history(server)
+    Agent.update(ctx.script, fn _ -> [{:summary, test, "Cli summary"}] end)
+
+    send(self(), {:stdin_line, "/compact focus via cli"})
+
+    spawn(fn ->
+      try do
+        eventually(fn ->
+          Enum.any?(Conversation.history(server), &(&1.type == :"context/compaction"))
+        end)
+      after
+        send(test, {:stdin_line, "/quit"})
+      end
+    end)
+
+    output = capture_io(fn -> CLI.connect(server, read_stdin?: false) end)
+    assert output =~ "[compacting context...]"
+    assert output =~ "[context compacted]"
+    assert_receive {:summary_request, summary_context}
+    assert system_prompt_text(summary_context) =~ "Additional focus instructions:\nfocus via cli"
+  end
+
+  defp open_compact_server(ctx) do
+    opts = [
+      persona: :personal,
+      home: Path.join(ctx.tmp_dir, "home"),
+      cwd: ctx.tmp_dir,
+      session: "compact-#{System.unique_integer([:positive])}",
+      llm_opts: [
+        backend: Backend,
+        script: ctx.script,
+        context_window: 6000,
+        context_reserve: 500,
+        compaction: [max_tokens: 150, keep_ratio: 0.05, threshold: 0.99]
+      ]
+    ]
+
+    {:ok, server} = Gateway.open(opts)
+    on_exit(fn -> if Process.alive?(server), do: Conversation.close(server) end)
+    server
+  end
+
+  defp seed_compact_history(server) do
+    session = :sys.get_state(server).host.session
+    Session.append(session, :"system/message", %{"content" => "System rules"})
+    Session.append(session, :"user/message", %{"content" => "Original task"})
+
+    for i <- 1..6 do
+      Session.append(session, :"assistant/message", %{
+        "content" => "Note #{i} " <> String.duplicate("y", 900)
+      })
+    end
+
+    Session.append(session, :"user/message", %{"content" => "Latest question"})
+  end
+
+  defp system_prompt_text(context) do
+    context.messages
+    |> Enum.filter(&(&1.role == :system))
+    |> Enum.map_join("\n", fn m -> Enum.map_join(m.content, "", &(&1.text || "")) end)
   end
 
   defp eventually(fun, remaining \\ 150)

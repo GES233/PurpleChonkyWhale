@@ -26,7 +26,17 @@ defmodule Noctilucent.Host do
   """
 
   alias Noctilucent.{Policy, Presets}
-  alias PurpleChonkyWhale.{AgentRun, AgentRunSupervisor, Memory, Session, Sessions, Tools}
+
+  alias PurpleChonkyWhale.{
+    AgentLoop,
+    AgentRun,
+    AgentRunSupervisor,
+    Memory,
+    Session,
+    Sessions,
+    Tools
+  }
+
   alias Dexterous.Context
 
   defstruct [
@@ -210,6 +220,18 @@ defmodule Noctilucent.Host do
       prompt: text,
       parts: parts
     )
+  end
+
+  @doc """
+  Compact the current session's context once on demand. `prompt` optionally
+  appends focus instructions to the summary prompt. Callers must serialize
+  this with turns; see `PurpleChonkyWhale.AgentLoop.compact_now/4`.
+  """
+  @spec compact(t(), String.t() | nil, keyword()) ::
+          {:ok, :compacted | :noop} | {:error, term()}
+  def compact(%__MODULE__{} = host, prompt \\ nil, opts \\ []) do
+    opts = if is_binary(prompt), do: Keyword.put(opts, :prompt, prompt), else: opts
+    AgentLoop.compact_now(host.llm, host.session, host.tools, opts)
   end
 
   @doc "Active (non-expired) capability leases held by the host's policy."

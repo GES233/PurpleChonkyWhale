@@ -35,6 +35,9 @@ defmodule Noctilucent.Conversation do
   def close(server), do: GenServer.stop(server, :normal, :infinity)
   def snapshot(server), do: GenServer.call(server, :snapshot)
   def submit(server, text, parts \\ []), do: GenServer.call(server, {:submit, text, parts})
+
+  @doc "Compact session context on demand while idle. Optional prompt adds summary focus instructions."
+  def compact(server, prompt \\ nil), do: GenServer.call(server, {:compact, prompt})
   def cancel(server), do: GenServer.call(server, :cancel)
   def steer(server, text), do: GenServer.call(server, {:steer, text})
   def answer(server, id, choice), do: GenServer.call(server, {:answer, id, choice})
@@ -70,6 +73,7 @@ defmodule Noctilucent.Conversation do
            resources: resources,
            clients: %{},
            run: nil,
+           compact: nil,
            approvals: %{},
            queue: :queue.new(),
            phase: :idle,
@@ -105,11 +109,11 @@ defmodule Noctilucent.Conversation do
   def handle_call(:revoke, _from, state), do: {:reply, Host.revoke_all(state.host), state}
 
   def handle_call({:submit, text, parts}, _from, state) when is_binary(text) and is_list(parts) do
-    if state.run || not :queue.is_empty(state.queue) do
+    if state.run || state.compact || not :queue.is_empty(state.queue) do
       id = new_id()
       state = %{state | queue: :queue.in(%{id: id, text: text, parts: parts}, state.queue)}
       publish(state, {:queued, id})
-      if state.run == nil, do: send(self(), :next_queued)
+      if state.run == nil and state.compact == nil, do: send(self(), :next_queued)
       {:reply, {:ok, {:queued, id}}, state}
     else
       {reply, state} = start_turn(state, text, parts)
@@ -117,8 +121,44 @@ defmodule Noctilucent.Conversation do
     end
   end
 
-  def handle_call(:cancel, _from, %{run: nil} = state),
+  def handle_call({:compact, prompt}, _from, state) when is_nil(prompt) or is_binary(prompt) do
+    if state.run || state.compact || not :queue.is_empty(state.queue) do
+      {:reply, {:error, :busy}, state}
+    else
+      id = new_id()
+      cancel_ref = :atomics.new(1, [])
+      owner = self()
+      host = state.host
+
+      {pid, monitor} =
+        :erlang.spawn_opt(
+          fn ->
+            should_cancel? = fn ->
+              if :atomics.get(cancel_ref, 1) == 1, do: {:cancel, :user}, else: false
+            end
+
+            result = Host.compact(host, prompt, run_id: id, should_cancel?: should_cancel?)
+            send(owner, {:compact_result, id, result})
+          end,
+          [:link, :monitor]
+        )
+
+      compact = %{id: id, pid: pid, monitor: monitor, cancel_ref: cancel_ref}
+      state = %{state | compact: compact, phase: :compacting}
+      publish(state, {:status, :compacting})
+      {:reply, :ok, state}
+    end
+  end
+
+  def handle_call(:cancel, _from, %{run: nil, compact: nil} = state),
     do: {:reply, {:error, :not_running}, state}
+
+  def handle_call(:cancel, _from, %{run: nil, compact: compact} = state) do
+    :atomics.put(compact.cancel_ref, 1, 1)
+    state = if state.phase == :cancelling, do: state, else: %{state | phase: :cancelling}
+    publish(state, {:status, :cancelling})
+    {:reply, :ok, state}
+  end
 
   def handle_call(:cancel, _from, state) do
     if state.phase != :cancelling, do: cancel_async(state.run.pid)
@@ -201,7 +241,17 @@ defmodule Noctilucent.Conversation do
     {:noreply, state}
   end
 
-  def handle_info(:next_queued, %{run: nil} = state) do
+  def handle_info({:compact_result, id, result}, %{compact: %{id: id} = compact} = state) do
+    Process.demonitor(compact.monitor, [:flush])
+    state = %{state | compact: nil, phase: :idle}
+    publish(state, {:compacted, result})
+    send(self(), :next_queued)
+    {:noreply, state}
+  end
+
+  def handle_info({:compact_result, _, _}, state), do: {:noreply, state}
+
+  def handle_info(:next_queued, %{run: nil, compact: nil} = state) do
     case :queue.out(state.queue) do
       {{:value, item}, rest} ->
         {reply, state} = start_turn(%{state | queue: rest}, item.text, item.parts)
@@ -229,6 +279,12 @@ defmodule Noctilucent.Conversation do
         send(self(), :next_queued)
         {:noreply, state}
 
+      state.compact && state.compact.monitor == ref ->
+        state = %{state | compact: nil, phase: :idle}
+        publish(state, {:compacted, {:error, {:compact_stopped, reason}}})
+        send(self(), :next_queued)
+        {:noreply, state}
+
       state.clients[pid] == ref ->
         {:noreply, %{state | clients: Map.delete(state.clients, pid)}}
 
@@ -248,6 +304,7 @@ defmodule Noctilucent.Conversation do
 
   @impl true
   def terminate(_reason, state) do
+    if state.compact, do: Process.exit(state.compact.pid, :kill)
     clear_approvals(state, :closed)
     # Resources runs Host.close/1, which stops the run supervisor first and
     # reaps stuck workers with a bounded timeout. Calling AgentRun.cancel/2

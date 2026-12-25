@@ -18,6 +18,7 @@ defmodule Noctilucent.CLI.Options do
     {"/quit, /exit", "detach this terminal (backend retains the session)"},
     {"/cancel", "cancel the active run"},
     {"/steer TEXT", "inject a steering message into the active run"},
+    {"/compact [PROMPT]", "compact context now; PROMPT adds summary focus instructions"},
     {"/reset", "start a fresh session log (the old one stays on disk)"},
     {"/sessions", "list saved session ids"},
     {"/resume ID", "switch to (or open) session ID"},
@@ -78,7 +79,7 @@ defmodule Noctilucent.CLI.Options do
 
   def commands_help do
     Enum.map_join(@commands, "\n", fn {cmd, doc} ->
-      "  #{String.pad_trailing(cmd, 14)} #{doc}"
+      "  #{String.pad_trailing(cmd, 20)} #{doc}"
     end)
   end
 

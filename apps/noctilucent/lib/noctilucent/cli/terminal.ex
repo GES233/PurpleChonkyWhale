@@ -141,6 +141,15 @@ defmodule Noctilucent.CLI.Terminal do
     state
   end
 
+  defp command(state, "/compact"), do: compact(state, nil)
+
+  defp command(state, "/compact " <> prompt) do
+    case String.trim(prompt) do
+      "" -> compact(state, nil)
+      text -> compact(state, text)
+    end
+  end
+
   defp command(state, "/reset"), do: switch(state, Host.fresh_id(state.snapshot.persona))
   defp command(state, "/resume " <> id), do: switch(state, String.trim(id))
 
@@ -156,6 +165,18 @@ defmodule Noctilucent.CLI.Terminal do
     Enum.each(notices, &IO.puts("[#{&1}]"))
     report(Conversation.submit(state.server, text, parts))
     refresh(state)
+  end
+
+  defp compact(state, prompt) do
+    case Conversation.compact(state.server, prompt) do
+      :ok ->
+        IO.puts("[compacting context...]")
+        refresh(state)
+
+      error ->
+        report(error)
+        state
+    end
   end
 
   defp switch(%{open_opts: []} = state, _id) do
@@ -195,6 +216,19 @@ defmodule Noctilucent.CLI.Terminal do
 
   defp event(state, {:finished, id, outcome}) do
     Renderer.print_run_outcome(id, outcome)
+    state = refresh(state)
+    prompt(state)
+    state
+  end
+
+  defp event(state, {:compacted, result}) do
+    case result do
+      {:ok, :compacted} -> IO.puts("[context compacted]")
+      {:ok, :noop} -> IO.puts("[nothing to compact]")
+      {:error, %{message: message}} -> IO.puts("[compaction failed: #{message}]")
+      {:error, reason} -> IO.puts("[compaction failed: #{inspect(reason)}]")
+    end
+
     state = refresh(state)
     prompt(state)
     state
