@@ -274,4 +274,63 @@ defmodule PurpleChonkyWhale.CompactionTest do
     assert projection =~ "new request"
     assert length(Compaction.groups(Compaction.window(Session.events(ctx.session)))) == 2
   end
+
+  test "compact_now compacts below threshold even with auto compaction disabled and honors prompt",
+       ctx do
+    Session.append(ctx.session, :"system/message", %{"content" => "System rules"})
+    Session.append(ctx.session, :"user/message", %{"content" => "Original task"})
+
+    for i <- 1..6 do
+      Session.append(ctx.session, :"assistant/message", %{
+        "content" => "Note #{i} " <> String.duplicate("y", 900)
+      })
+    end
+
+    Session.append(ctx.session, :"user/message", %{"content" => "Latest question"})
+    before = Session.messages(ctx.session)
+    limit = TokenMeter.input_limit(ctx.client)
+    assert TokenMeter.measure(before).total < limit * 0.8
+
+    Agent.update(ctx.script, fn _ -> [answer("Beta summary")] end)
+    client = %{ctx.client | compaction: false}
+
+    assert {:ok, :compacted} =
+             AgentLoop.compact_now(client, ctx.session, ctx.tools,
+               prompt: "Focus on beta decisions"
+             )
+
+    assert_receive {:request, summary_context, _}
+    system_text = text(Enum.filter(summary_context.messages, &(&1.role == :system)))
+    assert system_text =~ "Summarize the archived conversation"
+    assert system_text =~ "Additional focus instructions:\nFocus on beta decisions"
+
+    projected = text(Session.messages(ctx.session))
+    assert projected =~ "Beta summary"
+    assert projected =~ "Latest question"
+    refute projected =~ "Note 1 "
+    assert Usage.for_session(ctx.session).calls == 1
+  end
+
+  test "configured compaction prompt is appended for automatic compaction", ctx do
+    history(ctx.session)
+    client = %{ctx.client | compaction: [max_tokens: 300, prompt: "Keep DB schema details"]}
+    Agent.update(ctx.script, fn _ -> [answer("Schema summary"), answer("done")] end)
+
+    assert {:ok, "done"} = AgentLoop.run(client, ctx.session, ctx.tools)
+    assert_receive {:request, summary_context, _}
+    system_text = text(Enum.filter(summary_context.messages, &(&1.role == :system)))
+    assert system_text =~ "Keep DB schema details"
+    assert system_text =~ "Summarize the archived conversation"
+  end
+
+  test "compact_now returns noop when no prefix is eligible and errors without a ceiling", ctx do
+    Session.append(ctx.session, :"user/message", %{"content" => "Only user request"})
+    assert {:ok, :noop} = AgentLoop.compact_now(ctx.client, ctx.session, ctx.tools)
+    refute_receive {:request, _, _}
+
+    client = %{ctx.client | context_window: nil}
+
+    assert {:error, %{type: :invalid_compaction_config}} =
+             AgentLoop.compact_now(client, ctx.session, ctx.tools)
+  end
 end

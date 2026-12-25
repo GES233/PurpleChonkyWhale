@@ -212,16 +212,69 @@ defmodule PurpleChonkyWhale.AgentLoop do
     end
   end
 
+  @doc """
+  Compact session context once on demand, outside a turn.
+
+  Unlike automatic compaction before model steps, this ignores the
+  `:threshold` and minimum-source-size checks and runs even when
+  `client.compaction` is `false` (a configured input ceiling is still
+  required). `:prompt` appends extra focus instructions to the summary
+  prompt; `:run_id`, `:session_id`, `:should_cancel?` and `:on_stream` behave
+  as in `run/4`. Returns `{:ok, :compacted}`, `{:ok, :noop}` when there is
+  no eligible prefix, or `{:error, reason}`. Callers must serialize this
+  with turns on the same session.
+  """
+  @spec compact_now(Client.t(), pid(), Tools.t(), keyword()) ::
+          {:ok, :compacted | :noop} | {:error, term()}
+  def compact_now(%Client{} = client, session, %Tools{} = tools, opts \\ []) do
+    run_id = Keyword.get(opts, :run_id)
+    session_id = Keyword.get(opts, :session_id) || safe_session_id(session)
+    client = Client.with_context(client, %{session_id: session_id, run_id: run_id})
+    tracker = :ets.new(:pcw_compact_tracker, [:set, :public])
+
+    loop_ctx = %{
+      run_id: run_id,
+      session_id: session_id,
+      tracker: tracker,
+      tool_specs: tool_specs!(tools),
+      on_stream: Keyword.get(opts, :on_stream, fn _ -> :ok end),
+      on_tool_start: fn _, _ -> :ok end,
+      owner_pid: Keyword.get(opts, :owner_pid),
+      should_cancel?: Keyword.get(opts, :should_cancel?, fn -> false end)
+    }
+
+    try do
+      {:ok, _} = Session.seal_unsettled(session, type: :outcome_unknown, run_id: run_id)
+      plan_opts = [force: true, prompt: Keyword.get(opts, :prompt)]
+
+      case compact_once(client, session, loop_ctx, 0, plan_opts) do
+        :skip -> {:ok, :noop}
+        other -> other
+      end
+    after
+      stop_active_tool_tasks(tracker)
+      :ets.delete(tracker)
+    end
+  end
+
   # Bound summary work per step. Every pass must shorten the projection; normal
   # preflight still refuses irreducible inputs rather than dropping history.
   defp compact_context(_client, _session, _loop_ctx, _step, 0), do: :ok
 
   defp compact_context(client, session, loop_ctx, step, attempts) do
+    case compact_once(client, session, loop_ctx, step, []) do
+      :skip -> :ok
+      {:ok, :compacted} -> compact_context(client, session, loop_ctx, step, attempts - 1)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp compact_once(client, session, loop_ctx, step, plan_opts) do
     {events, messages} = Session.context_snapshot(session)
 
-    case Compaction.plan(client, events, messages, loop_ctx.tool_specs) do
+    case Compaction.plan(client, events, messages, loop_ctx.tool_specs, plan_opts) do
       :skip ->
-        :ok
+        :skip
 
       {:error, _} = error ->
         error
@@ -277,7 +330,7 @@ defmodule PurpleChonkyWhale.AgentLoop do
 
           with :ok <- check_cancelled(loop_ctx),
                :ok <- commit_compaction(session, plan, result, loop_ctx) do
-            compact_context(client, session, loop_ctx, step, attempts - 1)
+            {:ok, :compacted}
           end
         end
     end

@@ -20,6 +20,13 @@ defmodule PurpleChonkyWhale.Compaction do
   `:keep_ratio` (0.2), and `:max_tokens` (2048, also capped at 1/8 of the
   input ceiling). No ceiling means no automatic compaction. Thresholds are
   estimates, not provider token counts. Compaction never resets spend budgets.
+
+  `:prompt` (in that keyword list, or per call in `plan/5` and
+  `AgentLoop.compact_now/4`) appends extra focus instructions to the default
+  summary prompt. `AgentLoop.compact_now/4` compacts on demand (`:force`
+  bypasses the threshold and minimum-source checks; `client.compaction: false`
+  disables automatic compaction only). A configured ceiling is still
+  required, and every checkpoint must still shrink the model projection.
   """
 
   alias PurpleChonkyWhale.{TokenMeter, ToolResult}
@@ -66,35 +73,52 @@ defmodule PurpleChonkyWhale.Compaction do
   end
 
   @doc false
-  def plan(client, events, messages, tools) do
+  def plan(client, events, messages, tools, call_opts \\ []) do
     limit = TokenMeter.input_limit(client)
     opts = if is_list(client.compaction), do: client.compaction, else: []
+    force? = Keyword.get(call_opts, :force, false)
     threshold = Keyword.get(opts, :threshold, 0.8)
     keep_ratio = Keyword.get(opts, :keep_ratio, 0.2)
     max_tokens = Keyword.get(opts, :max_tokens, 2048)
+    prompt = Keyword.get(call_opts, :prompt) || Keyword.get(opts, :prompt)
 
     cond do
-      client.compaction == false or is_nil(limit) ->
+      (client.compaction == false and not force?) or (is_nil(limit) and not force?) ->
         :skip
 
-      not (is_number(threshold) and threshold > 0 and threshold < 1 and
-             is_number(keep_ratio) and keep_ratio > 0 and keep_ratio < threshold and
-             is_integer(max_tokens) and max_tokens > 0) ->
+      is_nil(limit) ->
         {:error,
          %{
            type: :invalid_compaction_config,
-           message: "invalid compaction thresholds or max_tokens"
+           message: "manual compaction requires context_window or max_input_tokens"
          }}
 
-      TokenMeter.measure(messages, tools).total < limit * threshold ->
+      not (is_number(threshold) and threshold > 0 and threshold < 1 and
+             is_number(keep_ratio) and keep_ratio > 0 and keep_ratio < threshold and
+             is_integer(max_tokens) and max_tokens > 0 and
+               (is_nil(prompt) or is_binary(prompt))) ->
+        {:error,
+         %{
+           type: :invalid_compaction_config,
+           message: "invalid compaction thresholds, max_tokens, or prompt"
+         }}
+
+      not force? and TokenMeter.measure(messages, tools).total < limit * threshold ->
         :skip
 
       true ->
-        build_plan(events, limit, keep_ratio, min(max_tokens, max(div(limit, 8), 1)))
+        build_plan(
+          events,
+          limit,
+          keep_ratio,
+          min(max_tokens, max(div(limit, 8), 1)),
+          force?,
+          prompt
+        )
     end
   end
 
-  defp build_plan(events, limit, keep_ratio, max_tokens) do
+  defp build_plan(events, limit, keep_ratio, max_tokens, force?, prompt) do
     active = window(events)
     latest_user = events |> Enum.reverse() |> Enum.find(&(&1.type == :"user/message"))
 
@@ -122,12 +146,12 @@ defmodule PurpleChonkyWhale.Compaction do
     |> Enum.reduce(nil, fn prefix, best ->
       through = List.last(prefix).seq
       source = Enum.reject(prefix, &(&1.seq in preserve))
-      request = request(source)
+      request = request(source, prompt)
 
       if source != [] and through not in preserve and
            (is_nil(base) or through > base.data["throughSeq"]) and
            TokenMeter.measure(request).total <= limit and
-           transcript_tokens(source) > max_tokens * 2 do
+           (force? or transcript_tokens(source) > max_tokens * 2) do
         %{
           through: through,
           preserve: Enum.filter(preserve, &(&1 <= through)),
@@ -145,8 +169,15 @@ defmodule PurpleChonkyWhale.Compaction do
     end
   end
 
-  defp request(events),
-    do: [ReqLLM.Context.system(@instruction), ReqLLM.Context.user(transcript(events))]
+  defp request(events, prompt) do
+    instruction =
+      case prompt && String.trim(prompt) do
+        blank when blank in [nil, ""] -> @instruction
+        extra -> @instruction <> "\nAdditional focus instructions:\n" <> extra
+      end
+
+    [ReqLLM.Context.system(instruction), ReqLLM.Context.user(transcript(events))]
+  end
 
   defp transcript_tokens(events), do: TokenMeter.estimate_text(transcript(events))
 

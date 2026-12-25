@@ -385,8 +385,7 @@ defmodule PurpleChonkyWhale.AgentLoopTest do
     session = open_session(%{dir: dir, scope: ctx.scope}, :s_usage)
 
     script(script, [
-      {:text_with_usage, "done",
-       %{input_tokens: 10, output_tokens: 4, total_cost: 0.001}}
+      {:text_with_usage, "done", %{input_tokens: 10, output_tokens: 4, total_cost: 0.001}}
     ])
 
     assert {:ok, "done"} =

@@ -86,8 +86,9 @@ record.
   `:backend` defaults to `ReqLLM` and is swapped for a fake in tests.
 - `TokenMeter` / `Usage` — preflight context estimates checked by `LLM.Client`,
   and provider-usage/cost accounting over the durable log.
-- `Compaction` — automatic context reduction before model steps: plans, summary
-  checkpoints, staleness and projection rules. Read its moduledoc before
+- `Compaction` — context reduction before model steps (and on demand via
+  `AgentLoop.compact_now/4`): plans, summary checkpoints, staleness and
+  projection rules. Read its moduledoc before
   changing `Session.messages/1` or the summary path.
 - `Sessions` / `Session` with internal helpers `Session.Log`, `Session.Media`
   and `Session.Projection` — the `:sessions` store, append-only JSONL format

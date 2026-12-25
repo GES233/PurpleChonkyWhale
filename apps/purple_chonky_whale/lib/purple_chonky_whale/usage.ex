@@ -160,7 +160,8 @@ defmodule PurpleChonkyWhale.Usage do
     session
     |> Session.events()
     |> Enum.reduce(zero(), fn
-      %{type: :"turn/start"}, _acc -> zero()
+      %{type: :"turn/start"}, _acc ->
+        zero()
 
       %{type: @event, data: %{"usage" => usage}}, acc when is_map(usage) ->
         add_usage(acc, usage)

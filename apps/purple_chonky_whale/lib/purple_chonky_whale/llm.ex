@@ -62,7 +62,8 @@ defmodule PurpleChonkyWhale.LLM do
     * `:max_run_tokens` / `:max_session_tokens` — optional token budgets
       enforced by the agent loop before each model step.
     * `:compaction` — `true` (default), `false`, or a keyword list with
-      `:threshold` (0.8), `:keep_ratio` (0.2), `:max_tokens` (2048).
+      `:threshold` (0.8), `:keep_ratio` (0.2), `:max_tokens` (2048), and
+      `:prompt` (extra focus instructions appended to the summary prompt).
       The default agent loop summarizes older history before the next model
       step when estimated input reaches the threshold of the hard input limit.
       See `PurpleChonkyWhale.Compaction`; direct client calls do not compact.
