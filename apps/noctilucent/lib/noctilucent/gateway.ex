@@ -6,7 +6,9 @@ defmodule Noctilucent.Gateway do
 
   `open/1` starts or locates a supervised conversation by home/persona/session.
   Reattaching never reopens its log or seals its active tool calls. Existing
-  conversations retain their original model and cwd. Clients subscribe through
+  conversations retain their original model and cwd. `close/1` unregisters
+  synchronously, and `open/1` retries briefly past dying registrations so an
+  immediate reopen after `Conversation.close/1` never gets a dead pid. Clients subscribe through
   `Conversation.attach/2` and may disconnect without cancelling work.
 
   Lifetime is that of the running BEAM service. Run an embedded client in a
@@ -45,20 +47,57 @@ defmodule Noctilucent.Gateway do
   defp open_session(opts, persona, home, session) do
     key = {normalize(home), persona, normalize(session)}
     opts = Keyword.merge(opts, persona: persona, home: home, session: session, key: key)
+    do_open(opts, key, 50)
+  end
 
+  # Registry unregisters via monitor :DOWN, which can lag behind process exit
+  # (and even behind GenServer.stop/2 returning for a killed peer). Never hand
+  # out a dead pid, and retry briefly while a just-exited registration clears.
+  defp do_open(opts, key, attempts) do
     case Registry.lookup(Noctilucent.ConversationRegistry, key) do
       [{pid, _}] ->
-        {:ok, pid}
+        if Process.alive?(pid), do: {:ok, pid}, else: retry_open(opts, key, attempts)
 
       [] ->
-        case DynamicSupervisor.start_child(
-               Noctilucent.ConversationSupervisor,
-               {Conversation, opts}
-             ) do
-          {:error, {:already_started, pid}} -> {:ok, pid}
-          result -> result
-        end
+        DynamicSupervisor.start_child(Noctilucent.ConversationSupervisor, {Conversation, opts})
+        |> handle_start(opts, key, attempts)
     end
+  end
+
+  defp handle_start({:ok, pid}, _opts, _key, _attempts), do: {:ok, pid}
+
+  defp handle_start({:error, {:already_started, pid}}, opts, key, attempts) when is_pid(pid) do
+    if Process.alive?(pid), do: {:ok, pid}, else: retry_open(opts, key, attempts)
+  end
+
+  defp handle_start({:error, {:already_registered, _}}, opts, key, attempts),
+    do: retry_open(opts, key, attempts)
+
+  defp handle_start(
+         {:error, {:shutdown, {:failed_to_start_child, _, _} = failure}} = error,
+         opts,
+         key,
+         attempts
+       ) do
+    case failure do
+      {:failed_to_start_child, _, {:already_started, pid}} when is_pid(pid) ->
+        if Process.alive?(pid), do: {:ok, pid}, else: retry_open(opts, key, attempts)
+
+      {:failed_to_start_child, _, {:already_registered, _}} ->
+        retry_open(opts, key, attempts)
+
+      _ ->
+        error
+    end
+  end
+
+  defp handle_start(error, _opts, _key, _attempts), do: error
+
+  defp retry_open(_opts, _key, 0), do: {:error, :conversation_unavailable}
+
+  defp retry_open(opts, key, attempts) do
+    Process.sleep(5)
+    do_open(opts, key, attempts - 1)
   end
 
   defp normalize(path) do

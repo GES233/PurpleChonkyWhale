@@ -71,6 +71,7 @@ defmodule Noctilucent.Conversation do
          %{
            host: host,
            resources: resources,
+           key: Keyword.fetch!(opts, :key),
            clients: %{},
            run: nil,
            compact: nil,
@@ -304,6 +305,9 @@ defmodule Noctilucent.Conversation do
 
   @impl true
   def terminate(_reason, state) do
+    # Synchronous unregister: once GenServer.stop/2 returns, Gateway.open/1 must
+    # not find this pid via Registry (monitor :DOWN cleanup can lag behind).
+    Registry.unregister(Noctilucent.ConversationRegistry, state.key)
     if state.compact, do: Process.exit(state.compact.pid, :kill)
     clear_approvals(state, :closed)
     # Resources runs Host.close/1, which stops the run supervisor first and

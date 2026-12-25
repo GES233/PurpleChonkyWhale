@@ -399,6 +399,23 @@ defmodule Noctilucent.ConversationTest do
     |> Enum.map_join("\n", fn m -> Enum.map_join(m.content, "", &(&1.text || "")) end)
   end
 
+  test "immediate reopen after close never returns a stale or dying pid", ctx do
+    for i <- 1..12 do
+      {:ok, server} = Gateway.open(ctx.opts)
+      key = :sys.get_state(server).key
+      assert :ok = Conversation.close(server)
+      assert Registry.lookup(Noctilucent.ConversationRegistry, key) == []
+      assert Registry.lookup(Noctilucent.ConversationRegistry, {:resources, key}) == []
+
+      {:ok, reopened} = Gateway.open(ctx.opts)
+      assert Process.alive?(reopened)
+      assert %{session_id: "test", phase: :idle} = Conversation.snapshot(reopened)
+      id = "reopen-#{i}-#{System.unique_integer([:positive])}"
+      assert {:ok, _event} = Conversation.notify(reopened, "agent", id, "ping")
+      assert :ok = Conversation.close(reopened)
+    end
+  end
+
   defp eventually(fun, remaining \\ 150)
   defp eventually(fun, 0), do: assert(fun.())
 

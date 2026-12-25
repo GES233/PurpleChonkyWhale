@@ -26,7 +26,15 @@ defmodule Noctilucent.Conversation.Resources do
     case Host.start(opts) do
       {:ok, host} ->
         monitor = Process.monitor(host.session)
-        {:ok, %{host: host, monitor: monitor, disposers: subscribe(host.ctx, owner)}}
+        key = Keyword.fetch!(opts, :key)
+
+        {:ok,
+         %{
+           host: host,
+           key: key,
+           monitor: monitor,
+           disposers: subscribe(host.ctx, owner)
+         }}
 
       {:error, reason} ->
         {:stop, reason}
@@ -47,6 +55,7 @@ defmodule Noctilucent.Conversation.Resources do
 
   @impl true
   def terminate(_reason, state) do
+    Registry.unregister(Noctilucent.ConversationRegistry, {:resources, state.key})
     Enum.each(state.disposers, & &1.())
     Host.close(state.host)
   end
